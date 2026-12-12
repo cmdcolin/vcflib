@@ -486,7 +486,15 @@ int main(int argc, char** argv) {
                 auto aln_len = v.algn.length();
                 string type;
                 auto size = -99;
-                if (aln_len < ref_len) {
+                const auto& shorter = aln_len < ref_len ? v.algn : v.ref1;
+                const auto& longer = aln_len < ref_len ? v.ref1 : v.algn;
+                const bool anchored = longer.compare(0, shorter.size(), shorter) == 0
+                    || longer.compare(longer.size() - shorter.size(), shorter.size(), shorter) == 0;
+                if (aln_len != ref_len && !anchored) {
+                    type = "complex";
+                    size = longer.size() - shorter.size();
+                }
+                else if (aln_len < ref_len) {
                     type = "del";
                     size = ref_len - aln_len;
                 }
@@ -506,12 +514,14 @@ int main(int argc, char** argv) {
                 v.size = size;
                 v.origin = var.sequenceName+":"+to_string(var.position);
             }
-            // A haplotype that carries a deletion has no call for the SNPs and
-            // MNPs that overlap the deleted bases.
+            // A haplotype that carries a deletion or complex replacement has no
+            // call for the SNPs and MNPs that overlap the replaced bases.
             for (const auto& [_,del]: track_variants) {
-                if (del.type == "del") {
-                    const auto del_start = del.pos1 + del.algn.length();
-                    const auto del_end = del_start + del.size;
+                if (del.type == "del" || del.type == "complex") {
+                    const bool anchored_before = del.type == "del" && del.ref1.compare(0, del.algn.size(), del.algn) == 0;
+                    const bool anchored_after = del.type == "del" && !anchored_before;
+                    const auto del_start = anchored_before ? del.pos1 + del.algn.length() : del.pos1;
+                    const auto del_end = anchored_after ? del.pos1 + del.size : del.pos1 + del.ref1.length();
                     for (auto& [__,other]: track_variants) {
                         const bool substitution = other.type == "snp" || other.type == "mnp";
                         if (substitution && other.pos1 < del_end && other.pos1 + other.size > del_start) {
