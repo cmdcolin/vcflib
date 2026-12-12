@@ -281,6 +281,8 @@ int main(int argc, char** argv) {
     }
 
     if (!variantFile.is_open()) {
+        cerr << "vcfwave: could not open " << (optind < argc ? argv[optind] : "standard input")
+             << " as VCF (a bgzipped file needs its .tbi or .csi index)" << endl;
         return 1;
     }
 
