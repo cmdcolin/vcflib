@@ -68,7 +68,7 @@ Current command line options:
 
 ```
 
->>> head("vcfwave -h",30)
+>>> head("vcfwave -h",34)
 >
 usage: vcfwave [options] [file]
 >
@@ -93,6 +93,10 @@ options:
                             is preserved. Peak memory grows ~0.7GB per concurrent big site.
     -w, --wfa-threads M     Legacy: M cores inside each WFA alignment, one record at a time
                             (default 1). Mutually exclusive with -t.
+    --keep-nested           Also decompose records nested in another record (LV>0 with a PS
+                            parent, as written by vg deconstruct -a). By default they are
+                            dropped when their parent is written, because the parent's
+                            decomposition already contains that variation.
     --quiet                 Do not display progress bar.
     -d, --debug             Debug mode.
 >

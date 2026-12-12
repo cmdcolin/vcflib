@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #include <iostream>
@@ -110,6 +111,10 @@ options:
                             is preserved. Peak memory grows ~0.7GB per concurrent big site.
     -w, --wfa-threads M     Legacy: M cores inside each WFA alignment, one record at a time
                             (default 1). Mutually exclusive with -t.
+    --keep-nested           Also decompose records nested in another record (LV>0 with a PS
+                            parent, as written by vg deconstruct -a). By default they are
+                            dropped when their parent is written, because the parent's
+                            decomposition already contains that variation.
     --quiet                 Do not display progress bar.
     -d, --debug             Debug mode.
 
@@ -137,6 +142,7 @@ int main(int argc, char** argv) {
     bool nextGen  = true; // postprocessing is the default now
     bool quiet    = false;
     bool debug    = false;
+    bool keepNested = false;
 
     int thread_count = 1;
     int wfa_thread_count = 1;
@@ -166,6 +172,7 @@ int main(int argc, char** argv) {
                 {"nextgen", no_argument, nullptr, 'n'},
                 {"quiet", no_argument, nullptr, 'q'},
                 {"debug", no_argument, nullptr, 'd'},
+                {"keep-nested", no_argument, nullptr, 'N'},
                 {nullptr, 0, nullptr, 0}
             };
         /* getopt_long stores the option index here. */
@@ -209,6 +216,10 @@ int main(int argc, char** argv) {
 
         case 'd':
             debug = true;
+            break;
+
+        case 'N':
+            keepNested = true;
             break;
 
         case 'h':
@@ -305,6 +316,15 @@ int main(int argc, char** argv) {
     // Records that need no realignment are written unchanged. All
     // configuration is captured by reference and only read; `var` and `out`
     // are per-call, so this is safe to run concurrently on distinct records.
+    const auto exceeds_max_length = [&](const Variant& var) {
+        size_t longest = var.ref.size();
+        for (const auto& allele: var.alt) {
+            longest = max(longest, allele.length());
+        }
+        const size_t max_length = maxLength;
+        return max_length && longest > max_length;
+    };
+
     auto process_record = [&](WfaVariant& var, ostream& out) {
 
         // we can't decompose *1* bp events, these are already in simplest-form whether SNPs or indels
@@ -315,9 +335,7 @@ int main(int argc, char** argv) {
           max_allele_length = max(max_allele_length, allele.length());
         }
 
-        const size_t max_length = maxLength;
-        const bool too_long = max_length && (max_allele_length > max_length || var.ref.size() > max_length);
-        if (too_long || max_allele_length == 1 || (var.alt.size() == 1 && var.ref.size() == 1)) {
+        if (exceeds_max_length(var) || max_allele_length == 1 || (var.alt.size() == 1 && var.ref.size() == 1)) {
             out << var << endl;
             return;
         }
@@ -635,14 +653,29 @@ int main(int argc, char** argv) {
     const int nthreads = max(1, thread_count);
     const size_t batch_size = (size_t)nthreads * 8;
 
+    // IDs of records whose variation is written, either decomposed or by an
+    // ancestor; their nested records (PS = parent ID) are dropped.
+    unordered_set<string> covering_snarls;
+    size_t nested_skipped = 0;
+
     bool eof = false;
     while (!eof) {
         vector<WfaVariant> batch;
         batch.reserve(batch_size);
-        for (size_t i = 0; i < batch_size; ++i) {
+        while (batch.size() < batch_size) {
             WfaVariant v(variantFile);
             if (!variantFile.getNextVariant(v)) { eof = true; break; }
-            batch.push_back(std::move(v));
+            const auto parent = v.info.find("PS");
+            const bool covered = !keepNested && parent != v.info.end() && !parent->second.empty()
+                && covering_snarls.count(parent->second.front());
+            if (!keepNested && (covered || !exceeds_max_length(v))) {
+                covering_snarls.insert(v.id);
+            }
+            if (covered) {
+                ++nested_skipped;
+            } else {
+                batch.push_back(std::move(v));
+            }
         }
         if (batch.empty()) break;
 
@@ -682,7 +715,12 @@ int main(int argc, char** argv) {
         }
     }
 
-    if (!quiet) cerr << endl;
+    if (!quiet) {
+        cerr << endl;
+        if (nested_skipped) {
+            cerr << "vcfwave: dropped " << nested_skipped << " nested records covered by their parent" << endl;
+        }
+    }
 
     return 0;
 }
