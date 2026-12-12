@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -478,9 +479,9 @@ int main(int argc, char** argv) {
             const auto add_counts = [](auto a, auto b) {
                 return a < 0 || b < 0 ? max(a, b) : a + b;
             };
-            TrackInfo track_variants;
+            map<tuple<size_t, string, string, bool>, trackinfo> track_variants;
             for (auto& [_,v] : unique) {
-                const auto ntag = to_string(v.pos1) + ":" + v.ref1 + "/" + v.algn + "_" + to_string(v.is_inv);
+                const auto ntag = make_tuple(v.pos1, v.ref1, v.algn, v.is_inv);
                 const auto existing = track_variants.find(ntag);
                 if (existing == track_variants.end()) {
                     track_variants.emplace(ntag, std::move(v));
