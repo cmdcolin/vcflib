@@ -17,6 +17,7 @@
 #include "rkmh.hpp"
 
 #include <memory>
+#include <stdexcept>
 
 
 namespace vcflib {
@@ -105,7 +106,13 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
     */
 
 // #pragma omp parallel for
-    for (const auto& alternate: alt) { // iterate ALT strings
+    vector<string> distinct_alts;
+    for (const auto& a: alt) {
+        if (find(distinct_alts.begin(), distinct_alts.end(), a) == distinct_alts.end()) {
+            distinct_alts.push_back(a);
+        }
+    }
+    for (const auto& alternate: distinct_alts) { // a repeated ALT string is aligned once
         //for (uint64_t idx = 0; idx < alt.size(); ++idx) {
         //auto& a = alt[idx];
         // unsigned int referencePos;
@@ -185,12 +192,8 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
                 if (debug) {
                     cerr << "ERROR: stopped WF because there is no CIGAR!" << endl;
                 }
-                cerr << ">fail.pattern" << endl
-                    << reference_M << endl
-                    << ">fail.query" << endl
-                    << alternateQuery_M << endl;
-                variantAlleles[alt.front()].first.push_back(VariantAllele(ref, alt.front(), position));
-                exit(1);
+                throw std::runtime_error("WFA returned no CIGAR at position " + std::to_string(position)
+                                         + " for REF " + reference_M + " and ALT " + alternateQuery_M);
             }
             cigarData = splitUnpackedCigar(cigar);
 
@@ -198,11 +201,8 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
                 cerr << "biWF= " << position << ":" << cigar << "/" << joinCigar(cigarData) << ":" << reference_M << "," << alternateQuery_M << endl;
 
             if (cigarData.size() == 0) {
-                cerr << "Algorithm error: CIGAR <" << cigar << "> is empty for "
-                    << "ref " << reference_M << ","
-                    << "allele " << alternateQuery_M << endl;
-
-                exit(1);
+                throw std::runtime_error("empty CIGAR <" + cigar + "> at position " + std::to_string(position)
+                                         + " for REF " + reference_M + " and ALT " + alternateQuery_M);
             }
 
             // now left align!
@@ -302,10 +302,8 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
                             size_t next = i+1;
                             while (next < variants.size() && is_empty(variants[next])) ++next;
                             if (next == variants.size()) {
-                                cerr << "allele base fail: no subsequent alleles to indel" << endl;
-                                cerr << v << endl;
-                                cerr << "variant at " << position << endl;
-                                exit(1);
+                                throw std::runtime_error("no allele next to the indel at position " + std::to_string(position)
+                                                         + " to take an anchor base from");
                             }
                             auto& after = variants[next];
                             if (is_block(after)) {

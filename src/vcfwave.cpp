@@ -9,9 +9,10 @@
 */
 
 #include <algorithm>
+#include <map>
 #include <string>
 #include <tuple>
-#include <unordered_set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include <iostream>
@@ -42,6 +43,14 @@ struct SampleGenotype {
     string separators;
 };
 
+int parseCount(const string& value) {
+    return value == "." ? -1 : stoi(value);
+}
+
+double parseFraction(const string& value) {
+    return value == "." ? -1 : stod(value);
+}
+
 int parseAllele(const string& allele) {
     return allele.empty() || allele == "." ? ALLELE_NULL2 : stoi(allele);
 }
@@ -69,6 +78,20 @@ Primitive leftAligned(Primitive p, const string& recordRef, long recordPosition,
         }
     }
     return p;
+}
+
+// vcfwave writes its own values for these fields, so its definition replaces
+// any the input header already has.
+void setInfoHeader(VariantCallFile& variantFile, const string& id, const string& definition) {
+    const string prefix = "##INFO=<ID=" + id + ",";
+    vector<string> kept;
+    for (const auto& line: split(variantFile.header, '\n')) {
+        if (line.rfind(prefix, 0) != 0) {
+            kept.push_back(line);
+        }
+    }
+    variantFile.header = join(kept, "\n");
+    variantFile.addHeaderLine(prefix + definition);
 }
 
 SampleGenotype parseGenotype(const string& genotype) {
@@ -303,10 +326,10 @@ int main(int argc, char** argv) {
     wfa_params.affine2p_penalties.gap_extension2 = p[5];
     wfa_params.alignment_scope = compute_alignment;
 
-    variantFile.addHeaderLine("##INFO=<ID=TYPE,Number=A,Type=String,Description=\"The type of allele, either snp, mnp, ins, del, or complex.\">");
-    variantFile.addHeaderLine("##INFO=<ID=LEN,Number=A,Type=Integer,Description=\"allele length\">");
-    variantFile.addHeaderLine("##INFO=<ID="+parseFlag+",Number=1,Type=String,Description=\"Decomposed from a complex record using vcflib vcfwave and alignment with WFA2-lib.\">");
-    variantFile.addHeaderLine("##INFO=<ID=INV,Number=1,Type=String,Description=\"Inversion detected\">");
+    setInfoHeader(variantFile, "TYPE", "Number=A,Type=String,Description=\"The type of allele, either snp, mnp, ins, del, or complex.\">");
+    setInfoHeader(variantFile, "LEN", "Number=A,Type=Integer,Description=\"allele length\">");
+    setInfoHeader(variantFile, parseFlag, "Number=1,Type=String,Description=\"Decomposed from a complex record using vcflib vcfwave and alignment with WFA2-lib.\">");
+    setInfoHeader(variantFile, "INV", "Number=1,Type=String,Description=\"Inversion detected\">");
     cout << variantFile.header << endl;
 
     double amount = 0.0, prev_amount = 0.0;
@@ -361,7 +384,7 @@ int main(int argc, char** argv) {
                 size_t pos0 = 0;
                 string ref0, alt0, ref1, algn;
                 size_t pos1 = 0;
-                size_t altidx;
+                vector<int> allele_numbers;
                 int relpos;
                 int AC=-1,AN=-1;
                 double AF=-1;
@@ -385,7 +408,10 @@ int main(int argc, char** argv) {
             const auto& AF_values = info_values("AF");
             const auto& AT_values = info_values("AT");
             const auto& AN_values = info_values("AN");
-            const int AN = AN_values.empty() ? -1 : stoi(AN_values.front());
+            const int AN = AN_values.empty() ? -1 : parseCount(AN_values.front());
+            const auto add_counts = [](auto a, auto b) {
+                return a < 0 || b < 0 ? max(a, b) : a + b;
+            };
 
             // Unpack wavefront results and set values for each unique allele
             for (const auto& [alt0, wfvalue] : varAlleles) {
@@ -404,23 +430,27 @@ int main(int argc, char** argv) {
                         int AC = -1;
                         double AF = -1;
                         string AT_ref, AT_alt;
-                        const auto alt_it = find(var.alt.begin(), var.alt.end(), alt0);
-                        if (alt_it == var.alt.end()) {
+                        // An ALT string listed more than once is one allele with
+                        // several allele numbers. AC/AF are Number=A, AN is
+                        // Number=1, and AT is Number=R with REF at index 0.
+                        vector<int> allele_numbers;
+                        for (size_t alt_index = 0; alt_index < var.alt.size(); ++alt_index) {
+                            if (var.alt[alt_index] == alt0) {
+                                allele_numbers.push_back(alt_index + 1);
+                                if (AC_values.size() > alt_index) {
+                                    AC = add_counts(AC, parseCount(AC_values[alt_index]));
+                                }
+                                if (AF_values.size() > alt_index) {
+                                    AF = add_counts(AF, parseFraction(AF_values[alt_index]));
+                                }
+                                if (AT_values.size() > alt_index + 1) {
+                                    AT_ref = AT_values[0];
+                                    AT_alt = AT_values[alt_index + 1];
+                                }
+                            }
+                        }
+                        if (allele_numbers.empty()) {
                             throw std::runtime_error("Unexpected value error for allele (inv="+to_string(is_inv)+ " " + alt0 + ")");
-                        }
-                        const size_t alt_index = alt_it - var.alt.begin();
-                        if (AC_values.size() > alt_index) {
-                            AC = stoi(AC_values[alt_index]);
-                        }
-                        if (AF_values.size() > alt_index) {
-                            AF = stod(AF_values[alt_index]);
-                        }
-                        // AT is Number=R: one entry per allele *including* REF at
-                        // index 0, so the ALT that produced this record is allele
-                        // alt_index + 1. AC/AF are Number=A and AN is Number=1.
-                        if (AT_values.size() > alt_index + 1) {
-                            AT_ref = AT_values[0];
-                            AT_alt = AT_values[alt_index + 1];
                         }
 
                         const string wftag = alt0 + ":" + to_string(wfpos) + ":" + ref + "/" + aligned;
@@ -431,7 +461,8 @@ int main(int argc, char** argv) {
                         u.ref1 = ref;
                         u.algn = aligned;
                         u.pos1 = wfpos;
-                        u.altidx = alt_index;
+                        u.allele_numbers = allele_numbers;
+                        u.sources = allele_numbers.size();
                         u.relpos = wfpos - var.position;
                         u.AC = AC;
                         u.AF = AF;
@@ -463,11 +494,11 @@ int main(int argc, char** argv) {
             }
             // Now plug in the new indices for listed genotypes
             for (auto& [_,aln]: unique) {
-                const int altidx1 = aln.altidx + 1;
+                const auto& numbers = aln.allele_numbers;
                 aln.genotypes = genotypes;
                 for (auto& gt: aln.genotypes) {
                     for (auto& g: gt) {
-                        if (g == altidx1)
+                        if (find(numbers.begin(), numbers.end(), g) != numbers.end())
                             g = 1; // one genotype in play
                         else if (g != ALLELE_NULL2)
                             g = 0;
@@ -478,9 +509,6 @@ int main(int argc, char** argv) {
             // Merge records that describe the exact same variant (in
             // earlier jargon a 'primitive allele') in a new dict named
             // variants and adjust AC, AF and genotypes:
-            const auto add_counts = [](auto a, auto b) {
-                return a < 0 || b < 0 ? max(a, b) : a + b;
-            };
             map<tuple<size_t, string, string, bool>, trackinfo> track_variants;
             for (auto& [_,v] : unique) {
                 const auto ntag = make_tuple(v.pos1, v.ref1, v.algn, v.is_inv);
@@ -489,7 +517,7 @@ int main(int argc, char** argv) {
                     track_variants.emplace(ntag, std::move(v));
                 } else {
                     auto& merged = existing->second;
-                    ++merged.sources;
+                    merged.sources += v.sources;
                     merged.AC = add_counts(merged.AC, v.AC);
                     merged.AF = add_counts(merged.AF, v.AF);
                     for (size_t s = 0; s < merged.genotypes.size(); ++s) {
@@ -585,12 +613,12 @@ int main(int argc, char** argv) {
                     newvar.info["AN"] = vector<string>{ to_string(v.AN) };
                 }
                 // AT names one ALT's path, so it is dropped when several ALTs share the allele
-                if (v.sources > 1) {
+                if (v.sources == 1 && !v.AT_alt.empty()) {
+                    newvar.info["AT"] = vector<string>{ v.AT_ref, v.AT_alt };
+                } else {
                     newvar.info.erase("AT");
                     auto& keys = newvar.infoOrderedKeys;
                     keys.erase(remove(keys.begin(), keys.end(), "AT"), keys.end());
-                } else if (v.AT_alt.find_first_not_of(' ') != std::string::npos) {
-                    newvar.info["AT"] = vector<string>{ v.AT_ref, v.AT_alt };
                 }
 
                 // Inversions are not decomposed anymore, so there is no need to specify the ORIGIN
@@ -616,7 +644,7 @@ int main(int argc, char** argv) {
 
                 // Instead of the full FORMAT we print only the genotypes
                 out << newvar;
-                out << "\tGT";
+                if (!v.genotypes.empty()) out << "\tGT";
                 for (size_t s = 0; s < v.genotypes.size(); ++s) {
                     out << "\t";
                     const auto& gts = v.genotypes[s];
@@ -656,9 +684,13 @@ int main(int argc, char** argv) {
     const int nthreads = max(1, thread_count);
     const size_t batch_size = (size_t)nthreads * 8;
 
-    // IDs of records whose variation is written, either decomposed or by an
-    // ancestor; their nested records (PS = parent ID) are dropped.
-    unordered_set<string> covering_snarls;
+    // IDs of records on the current contig whose variation is written, either
+    // decomposed or by an ancestor; their nested records (PS = parent ID) are
+    // dropped. A nested record lies within its parent, so a parent is
+    // forgotten once the input has passed its end.
+    unordered_map<string, long> covering_snarls;
+    multimap<long, string> covering_ends;
+    string covering_contig;
     size_t nested_skipped = 0;
 
     bool eof = false;
@@ -668,11 +700,27 @@ int main(int argc, char** argv) {
         while (batch.size() < batch_size) {
             WfaVariant v(variantFile);
             if (!variantFile.getNextVariant(v)) { eof = true; break; }
+            if (v.sequenceName != covering_contig) {
+                covering_snarls.clear();
+                covering_ends.clear();
+                covering_contig = v.sequenceName;
+            }
+            while (!covering_ends.empty() && covering_ends.begin()->first < v.position) {
+                const auto [end, id] = *covering_ends.begin();
+                const auto snarl = covering_snarls.find(id);
+                if (snarl != covering_snarls.end() && snarl->second <= end) {
+                    covering_snarls.erase(snarl);
+                }
+                covering_ends.erase(covering_ends.begin());
+            }
             const auto parent = v.info.find("PS");
             const bool covered = !keepNested && parent != v.info.end() && !parent->second.empty()
-                && covering_snarls.count(parent->second.front());
-            if (!keepNested && (covered || !exceeds_max_length(v))) {
-                covering_snarls.insert(v.id);
+                && parent->second.front() != "." && covering_snarls.count(parent->second.front());
+            if (!keepNested && v.id != "." && (covered || !exceeds_max_length(v))) {
+                const long end = v.position + (long)v.ref.size() - 1;
+                auto& known_end = covering_snarls[v.id];
+                known_end = max(known_end, end);
+                covering_ends.emplace(end, v.id);
             }
             if (covered) {
                 ++nested_skipped;

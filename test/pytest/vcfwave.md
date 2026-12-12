@@ -163,6 +163,7 @@ The records in vcfwave-edge-cases.vcf check that
 - QUAL, FILTER and unphased genotypes are kept as in the input
 - existing TYPE and LEN INFO fields are replaced, not repeated
 - samples without GT get a missing genotype
+- an ALT listed twice is one allele, with both its genotypes and AC
 
 ```python
 >>> sh("vcfwave --quiet ../samples/vcfwave-edge-cases.vcf|grep -v ^\#")
@@ -176,6 +177,7 @@ chr1	400	typed_1	A	T	50	.	AC=1;AN=4;TYPE=snp;LEN=1;ORIGIN=chr1:400	GT	0/1	./.	1
 chr1	404	typed_2	A	T	50	.	AC=1;AN=4;TYPE=snp;LEN=1;ORIGIN=chr1:400	GT	0/1	./.	1
 chr1	500	nogt_1	A	T	50	.	ORIGIN=chr1:500;LEN=1;TYPE=snp	GT	.	.	.
 chr1	504	nogt_2	A	T	50	.	ORIGIN=chr1:500;LEN=1;TYPE=snp	GT	.	.	.
+chr1	600	dupalt_1	AC	A	50	.	AC=3;AN=6;ORIGIN=chr1:600;LEN=1;TYPE=del	GT	1|1	1|0	0|0
 
 ```
 
