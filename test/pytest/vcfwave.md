@@ -148,6 +148,32 @@ output in <a href="../data/regression/vcfwave_6.vcf">vcfwave_6.vcf</a>
 
 ```
 
+## Multi-allelic records, deletions and genotypes
+
+The records in vcfwave-edge-cases.vcf check that
+
+- a primitive shared by two ALTs merges AC and the genotypes of both ALTs
+- a SNP inside a deletion is missing only on the haplotype with the deletion
+- a SNP on the deletion's anchor base keeps its call
+- QUAL, FILTER and unphased genotypes are kept as in the input
+- existing TYPE and LEN INFO fields are replaced, not repeated
+- samples without GT get a missing genotype
+
+```python
+>>> sh("vcfwave --quiet ../samples/vcfwave-edge-cases.vcf|grep -v ^\#")
+chr1	100	shared_1	A	T	1234.5	q10	AC=2;AN=6;ORIGIN=chr1:100;LEN=1;TYPE=snp	GT	0|0	0|1	0|1
+chr1	104	shared_2	A	T	1234.5	q10	AC=4;AN=6;ORIGIN=chr1:100;LEN=1;TYPE=snp	GT	0|1	0|1	1|1
+chr1	200	inside_1	ACGTACGTAC	A	50	.	AC=1;AN=6;ORIGIN=chr1:200;LEN=9;TYPE=del	GT	1|0	0|0	0|0
+chr1	204	inside_2	A	T	50	.	AC=2;AN=6;ORIGIN=chr1:200;LEN=1;TYPE=snp	GT	.|1	0|1	0|0
+chr1	304	anchor_1	A	T	50	.	AC=2;AN=6;ORIGIN=chr1:300;LEN=1;TYPE=snp	GT	0|1	0|1	0|0
+chr1	304	anchor_2	ACGTAC	A	50	.	AC=1;AN=6;ORIGIN=chr1:300;LEN=5;TYPE=del	GT	1|0	0|0	0|0
+chr1	400	typed_1	A	T	50	.	AC=1;AN=4;TYPE=snp;LEN=1;ORIGIN=chr1:400	GT	0/1	./.	1
+chr1	404	typed_2	A	T	50	.	AC=1;AN=4;TYPE=snp;LEN=1;ORIGIN=chr1:400	GT	0/1	./.	1
+chr1	500	nogt_1	A	T	50	.	ORIGIN=chr1:500;LEN=1;TYPE=snp	GT	.	.	.
+chr1	504	nogt_2	A	T	50	.	ORIGIN=chr1:500;LEN=1;TYPE=snp	GT	.	.	.
+
+```
+
 ## Inversions
 
 We can also handle inversions.
