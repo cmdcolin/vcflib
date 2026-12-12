@@ -16,8 +16,28 @@
 #include "join.h"
 #include "rkmh.hpp"
 
+#include <memory>
+
 
 namespace vcflib {
+
+namespace {
+
+struct AlignerDeleter {
+    void operator()(wavefront_aligner_t* aligner) const { wavefront_aligner_delete(aligner); }
+};
+
+using Aligner = std::unique_ptr<wavefront_aligner_t, AlignerDeleter>;
+
+Aligner newAligner(wavefront_aligner_attr_t attributes, int threads) {
+    Aligner aligner(wavefront_aligner_new(&attributes));
+    wavefront_aligner_set_max_num_threads(aligner.get(), threads);
+    wavefront_aligner_set_heuristic_none(aligner.get());
+    wavefront_aligner_set_alignment_end_to_end(aligner.get());
+    return aligner;
+}
+
+}
 
 // parsedAlternates returns a hash of 'ref' and a vector of alts. A
 // single record may be split into multiple records with new
@@ -96,7 +116,7 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
             && alternate.size() >= invMinLen
             && ref.size() >= invKmerLen
             && ref.size() >= invMinLen
-            && max((int)ref.size(), (int)alt.size()) > invMinLen) {
+            && max(ref.size(), alternate.size()) > invMinLen) {
             // check if it's more likely for us to align as an inversion
             auto alt_sketch = rkmh::hash_sequence(
                 alternate.c_str(), alternate.size(), invKmerLen, alternate.size()-invKmerLen+1);
@@ -144,11 +164,8 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
             } else {
                 wfp.memory_mode = wavefront_memory_high;
             }
-            auto wf_aligner = wavefront_aligner_new(&wfp);
-
-            wavefront_aligner_set_max_num_threads(wf_aligner,threads);
-            wavefront_aligner_set_heuristic_none(wf_aligner);
-            wavefront_aligner_set_alignment_end_to_end(wf_aligner);
+            const auto aligner = newAligner(wfp, threads);
+            const auto wf_aligner = aligner.get();
             wavefront_align(wf_aligner,
                             reference_M.c_str(), reference_M.size(),
                             alternateQuery_M.c_str(), alternateQuery_M.size());
@@ -164,7 +181,6 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
             int buf_len = wf_aligner->cigar->end_offset - wf_aligner->cigar->begin_offset;
             // Create string and return
             cigar = std::string(buffer,buf_len);
-            wavefront_aligner_delete(wf_aligner);
             if (cigar == "") {
                 if (debug) {
                     cerr << "ERROR: stopped WF because there is no CIGAR!" << endl;
