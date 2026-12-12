@@ -67,8 +67,8 @@ class RealignTest(unittest.TestCase):
         self.assertEqual(len(wf),5)
         gg0 = wf['GG'][0][0]
         gg1 = wf['GG'][0][1]
-        self.assertEqual(gg0.alt,"GG")
-        self.assertEqual(gg1.alt,"G")
+        self.assertEqual((gg0.position,gg0.ref,gg0.alt),(10134514,"G","G"))
+        self.assertEqual((gg1.position,gg1.ref,gg1.alt),(10134515,"GAGAATCCCAATTGATGG","G"))
         self.assertEqual(wf['GGAGAATCCCAATTGATGG'][0][0].alt,"GGAGAATCCCAATTGATGG")
         # Collect unique alleles
         info = var.info

@@ -278,65 +278,42 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
                 } // switch mtype
             }
             if (includePreviousBaseForIndels) {
-                for (uint64_t i = 0; i < variants.size(); ++i) {
+                const auto is_empty = [](const VariantAllele& a) { return a.ref.empty() && a.alt.empty(); };
+                const auto is_block = [](const VariantAllele& a) { return a.ref.size() == a.alt.size(); };
+                const auto absorb = [](VariantAllele& into, VariantAllele& from) {
+                    into.ref += from.ref;
+                    into.alt += from.alt;
+                    from.ref.clear();
+                    from.alt.clear();
+                };
+                for (size_t i = 0; i < variants.size(); ++i) {
                     auto& v = variants[i];
                     if (v.is_pure_indel()) {
-                        if (i == 0) { // special case, we're at the beginning
-                            // do we have a next allele?
-                            if (i == variants.size()-1) {
-                                // if not-- panic
+                        size_t prev = i;
+                        while (prev > 0 && is_empty(variants[prev-1])) --prev;
+                        if (prev > 0) {
+                            auto& before = variants[prev-1];
+                            if (is_block(before)) {
+                                shift_mid_right(before, v);
+                            } else {
+                                absorb(before, v);
+                            }
+                        } else {
+                            size_t next = i+1;
+                            while (next < variants.size() && is_empty(variants[next])) ++next;
+                            if (next == variants.size()) {
                                 cerr << "allele base fail: no subsequent alleles to indel" << endl;
                                 cerr << v << endl;
                                 cerr << "variant at " << position << endl;
                                 exit(1);
                             }
-                            // else
-                            // while the next allele is an indel
-                            auto j = i+1;
-                            while (j < variants.size()
-                                // stop when we have sequence in both ref or alt
-                                && v.is_pure_indel()) {
-                                auto q = variants[j++];
-                                // merge with us
-                                shift_mid_left(v, q);
+                            auto& after = variants[next];
+                            if (is_block(after)) {
+                                shift_mid_left(v, after);
+                            } else {
+                                absorb(v, after);
                             }
-                            // panic if we reach the end of the variants
-                            if (j == variants.size() && v.is_pure_indel()) {
-                                cerr << "allele base fail: can't get an additional base next" << endl;
-                                cerr << v << endl;
-                                cerr << "variant at " << position << endl;
-                                exit(1);
-                            }
-                        } else {
-                            // while the next allele is an indel
-                            int j = i-1; // i is guaranteed >=1
-                            while (j >= 0
-                                // stop when we have sequence in both ref or alt
-                                && v.is_pure_indel()) {
-                                auto q = variants[j--];
-                                // move the middle base between the alleles
-                                // to be at the start of v
-                                // or merge if both are pure indels
-                                shift_mid_right(q, v);
-                            }
-                            // panic if we reach the end of the variants
-                            if (j <= 0 && v.is_pure_indel()) {
-                                cerr << "allele base fail: can't get an additional base prev" << endl;
-                                cerr << v << endl;
-                                cerr << "variant at " << position << endl;
-                                exit(1);
-                            }
-                            // while the previous allele is an indel
-                            // merge with us
-                            // stop when we have sequence in both ref or alt
-                            // if allele we reach is a positional match
-                            // panic if we reach the start of the variants
-
                         }
-                        // try to get the previous reference or alternate base
-                        // continue until the
-                        // we first check if we have an indel just before us
-                        // if so, we need to merge this into the same allele and go further back
                     }
                 }
             }
