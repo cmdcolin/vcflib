@@ -44,6 +44,31 @@ int parseAllele(const string& allele) {
     return allele.empty() || allele == "." ? ALLELE_NULL2 : stoi(allele);
 }
 
+struct Primitive {
+    long position;
+    string ref, alt;
+};
+
+bool isAnchoredIndel(const Primitive& p) {
+    return p.ref.size() != p.alt.size() && min(p.ref.size(), p.alt.size()) == 1 && p.ref.front() == p.alt.front();
+}
+
+// Shift an anchored indel left within the record's REF, but not past the end
+// of the previous variant on the same ALT.
+Primitive leftAligned(Primitive p, const string& recordRef, long recordPosition, long leftmostAnchor) {
+    if (isAnchoredIndel(p)) {
+        while (p.position > leftmostAnchor && p.ref.back() == p.alt.back()) {
+            const char previousBase = recordRef[p.position - 1 - recordPosition];
+            p.ref.pop_back();
+            p.alt.pop_back();
+            p.ref.insert(p.ref.begin(), previousBase);
+            p.alt.insert(p.alt.begin(), previousBase);
+            --p.position;
+        }
+    }
+    return p;
+}
+
 SampleGenotype parseGenotype(const string& genotype) {
     SampleGenotype parsed;
     string allele;
@@ -68,7 +93,9 @@ Realign reference and alternate alleles with WFA, parsing out the
 'primitive' alleles into multiple VCF records. New records have IDs that
 reference the source record ID.  Genotypes/samples are handled
 correctly. Deletions generate haploid/missing genotypes at overlapping
-sites.
+sites. An allele produced by several ALTs becomes one record, with AT
+kept only when it comes from a single ALT. Indels are left-aligned
+within the source record's REF.
 
 options:
     -p, --wf-params PARAMS  use the given BiWFA params (default: 0,19,39,3,81,1)
@@ -319,6 +346,7 @@ int main(int argc, char** argv) {
                 double AF=-1;
                 string AT_ref, AT_alt;
                 int size = -99;
+                size_t sources = 1;
                 bool is_inv = false;
                 string type;
                 string origin;
@@ -341,11 +369,17 @@ int main(int argc, char** argv) {
             // Unpack wavefront results and set values for each unique allele
             for (const auto& [alt0, wfvalue] : varAlleles) {
                 bool is_inv = wfvalue.second;
+                long leftmostAnchor = var.position;
                 for (const auto& wfmatch: wfvalue.first) {
-                    const auto& ref = wfmatch.ref;
-                    const auto& aligned = wfmatch.alt;
-                    if (ref != aligned) {
-                        const auto wfpos = wfmatch.position;
+                    if (wfmatch.ref != wfmatch.alt) {
+                        const Primitive unshifted{wfmatch.position, wfmatch.ref, wfmatch.alt};
+                        const auto primitive = is_inv
+                            ? unshifted
+                            : leftAligned(unshifted, var.ref, var.position, leftmostAnchor);
+                        leftmostAnchor = wfmatch.position + wfmatch.ref.size();
+                        const auto& ref = primitive.ref;
+                        const auto& aligned = primitive.alt;
+                        const auto wfpos = primitive.position;
                         int AC = -1;
                         double AF = -1;
                         string AT_ref, AT_alt;
@@ -428,12 +462,13 @@ int main(int argc, char** argv) {
             };
             TrackInfo track_variants;
             for (auto& [_,v] : unique) {
-                const auto ntag = to_string(v.pos1) + ":" + v.ref1 + "/" + v.algn + "_" + to_string(v.is_inv) + "_" + v.AT_alt;
+                const auto ntag = to_string(v.pos1) + ":" + v.ref1 + "/" + v.algn + "_" + to_string(v.is_inv);
                 const auto existing = track_variants.find(ntag);
                 if (existing == track_variants.end()) {
                     track_variants.emplace(ntag, std::move(v));
                 } else {
                     auto& merged = existing->second;
+                    ++merged.sources;
                     merged.AC = add_counts(merged.AC, v.AC);
                     merged.AF = add_counts(merged.AF, v.AF);
                     for (size_t s = 0; s < merged.genotypes.size(); ++s) {
@@ -518,7 +553,12 @@ int main(int argc, char** argv) {
                 if (v.AN > -1) {
                     newvar.info["AN"] = vector<string>{ to_string(v.AN) };
                 }
-                if (v.AT_alt.find_first_not_of(' ') != std::string::npos) {
+                // AT names one ALT's path, so it is dropped when several ALTs share the allele
+                if (v.sources > 1) {
+                    newvar.info.erase("AT");
+                    auto& keys = newvar.infoOrderedKeys;
+                    keys.erase(remove(keys.begin(), keys.end(), "AT"), keys.end());
+                } else if (v.AT_alt.find_first_not_of(' ') != std::string::npos) {
                     newvar.info["AT"] = vector<string>{ v.AT_ref, v.AT_alt };
                 }
 
