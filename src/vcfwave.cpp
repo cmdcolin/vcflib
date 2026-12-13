@@ -387,7 +387,7 @@ int main(int argc, char** argv) {
                 int relpos;
                 int AC=-1,AN=-1;
                 double AF=-1;
-                string AT_ref, AT_alt;
+                size_t AT_index = 0;
                 int size = -99;
                 size_t sources = 1;
                 bool is_inv = false;
@@ -429,7 +429,7 @@ int main(int argc, char** argv) {
                         const auto wfpos = primitive.position;
                         int AC = -1;
                         double AF = -1;
-                        string AT_ref, AT_alt;
+                        size_t AT_index = 0;
                         // An ALT string listed more than once is one allele with
                         // several allele numbers. AC/AF are Number=A, AN is
                         // Number=1, and AT is Number=R with REF at index 0.
@@ -444,8 +444,7 @@ int main(int argc, char** argv) {
                                     AF = add_counts(AF, parseFraction(AF_values[alt_index]));
                                 }
                                 if (AT_values.size() > alt_index + 1) {
-                                    AT_ref = AT_values[0];
-                                    AT_alt = AT_values[alt_index + 1];
+                                    AT_index = alt_index + 1;
                                 }
                             }
                         }
@@ -463,8 +462,7 @@ int main(int argc, char** argv) {
                         u.AC = AC;
                         u.AF = AF;
                         u.AN = AN;
-                        u.AT_ref = AT_ref;
-                        u.AT_alt = AT_alt;
+                        u.AT_index = AT_index;
                         u.is_inv = is_inv;
                     }
                 }
@@ -614,8 +612,8 @@ int main(int argc, char** argv) {
                     newvar.info["AN"] = vector<string>{ to_string(v.AN) };
                 }
                 // AT names one ALT's path, so it is dropped when several ALTs share the allele
-                if (v.sources == 1 && !v.AT_alt.empty()) {
-                    newvar.info["AT"] = vector<string>{ v.AT_ref, v.AT_alt };
+                if (v.sources == 1 && v.AT_index > 0 && !AT_values[v.AT_index].empty()) {
+                    newvar.info["AT"] = vector<string>{ AT_values[0], AT_values[v.AT_index] };
                 } else {
                     newvar.info.erase("AT");
                     auto& keys = newvar.infoOrderedKeys;
