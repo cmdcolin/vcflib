@@ -703,6 +703,15 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            // AT holds a path per allele, tens of kb each in a pangenome
+            // VCF, and most output records drop it.
+            map<string, vector<string> > info_without_AT;
+            for (const auto& [key, values]: var.info) {
+                if (key != "AT") info_without_AT.emplace(key, values);
+            }
+            vector<string> keys_without_AT = var.infoOrderedKeys;
+            keys_without_AT.erase(remove(keys_without_AT.begin(), keys_without_AT.end(), "AT"), keys_without_AT.end());
+
             // The following section outputs all tracked alleles one by one:
             int ct = 0;
             for (const auto& [_,v]: track_variants) {
@@ -718,9 +727,10 @@ int main(int argc, char** argv) {
                 newvar.alt.push_back(v.algn);
                 newvar.quality = var.quality;
                 newvar.filter = var.filter;
-                newvar.info = var.info;
+                const bool keepsAT = (keepAT || v.is_inv) && v.sources == 1 && v.AT_index > 0 && !AT_values[v.AT_index].empty();
+                newvar.info = info_without_AT;
                 newvar.infoFlags = var.infoFlags;
-                newvar.infoOrderedKeys = var.infoOrderedKeys;
+                newvar.infoOrderedKeys = keepsAT ? var.infoOrderedKeys : keys_without_AT;
 
                 vector<string> TYPE{ v.type };
                 if (v.AC > -1) {
@@ -733,12 +743,8 @@ int main(int argc, char** argv) {
                     newvar.info["AN"] = vector<string>{ to_string(v.AN) };
                 }
                 // AT names one ALT's path, so it is dropped when several ALTs share the allele
-                if ((keepAT || v.is_inv) && v.sources == 1 && v.AT_index > 0 && !AT_values[v.AT_index].empty()) {
+                if (keepsAT) {
                     newvar.info["AT"] = vector<string>{ AT_values[0], AT_values[v.AT_index] };
-                } else {
-                    newvar.info.erase("AT");
-                    auto& keys = newvar.infoOrderedKeys;
-                    keys.erase(remove(keys.begin(), keys.end(), "AT"), keys.end());
                 }
 
                 // Inversions are not decomposed anymore, so there is no need to specify the ORIGIN
