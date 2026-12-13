@@ -138,8 +138,8 @@ options:
                             (default 1). Mutually exclusive with -t.
     --keep-nested           Also decompose records nested in another record (LV>0 with a PS
                             parent, as written by vg deconstruct -a). By default they are
-                            dropped when their parent is written, because the parent's
-                            decomposition already contains that variation.
+                            dropped when their parent is written, decomposed or as is
+                            (-L), because the parent already contains that variation.
     --quiet                 Do not display progress bar.
     -d, --debug             Debug mode.
 
@@ -711,7 +711,7 @@ int main(int argc, char** argv) {
             const auto parent = v.info.find("PS");
             covered[i] = !keepNested && parent != v.info.end() && !parent->second.empty()
                 && parent->second.front() != "." && covering_snarls.count(parent->second.front());
-            if (!keepNested && v.id != "." && (covered[i] || !exceeds_max_length(v))) {
+            if (!keepNested && v.id != ".") {
                 const long end = v.position + (long)v.ref.size() - 1;
                 auto& known_end = covering_snarls[v.id];
                 known_end = max(known_end, end);

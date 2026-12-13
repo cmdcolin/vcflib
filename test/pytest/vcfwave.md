@@ -95,8 +95,8 @@ options:
                             (default 1). Mutually exclusive with -t.
     --keep-nested           Also decompose records nested in another record (LV>0 with a PS
                             parent, as written by vg deconstruct -a). By default they are
-                            dropped when their parent is written, because the parent's
-                            decomposition already contains that variation.
+                            dropped when their parent is written, decomposed or as is
+                            (-L), because the parent already contains that variation.
     --quiet                 Do not display progress bar.
     -d, --debug             Debug mode.
 >
