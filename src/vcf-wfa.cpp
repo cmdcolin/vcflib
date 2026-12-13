@@ -178,8 +178,9 @@ string limitedCigar(const string& ref, const string& alt,
     return direct.finished ? direct.cigar : anchoredCigar(ref, alt, attributes, threads, allowance);
 }
 
-// Sorted sample of the k-mer hashes of a sequence, for a cheap similarity estimate.
-vector<uint64_t> sampledKmers(const string& sequence) {
+// Sorted sample of the k-mer hashes of a sequence, for a cheap similarity
+// estimate: one in 16 by default, all of them with sampleMask 0.
+vector<uint64_t> sampledKmers(const string& sequence, uint64_t sampleMask = 15) {
     const int k = 15;
     const uint64_t mask = (1ULL << (2 * k)) - 1;
     vector<uint64_t> sample;
@@ -193,7 +194,7 @@ vector<uint64_t> sampledKmers(const string& sequence) {
         if (valid >= k) {
             uint64_t h = kmer * 0x9E3779B97F4A7C15ULL;
             h ^= h >> 29;
-            if ((h & 15) == 0) sample.push_back(h);
+            if ((h & sampleMask) == 0) sample.push_back(h);
         }
     }
     sort(sample.begin(), sample.end());
@@ -302,6 +303,111 @@ string realignedGapBlocks(const string& cigar, const string& ref, const string& 
     return refined;
 }
 
+// Cost of an unpacked CIGAR under gap-affine 2-piece penalties; lower is better.
+long cigarCost(const string& cigar, const affine2p_penalties_t& p) {
+    long cost = 0;
+    size_t i = 0;
+    while (i < cigar.size()) {
+        size_t end = i;
+        while (end < cigar.size() && cigar[end] == cigar[i]) ++end;
+        const long length = end - i;
+        cost += cigar[i] == 'M' ? length * p.match
+            : cigar[i] == 'X' ? length * p.mismatch
+            : min(p.gap_opening1 + length * p.gap_extension1, p.gap_opening2 + length * p.gap_extension2);
+        i = end;
+    }
+    return cost;
+}
+
+// A composed alignment can delete a stretch of REF and insert a similar
+// stretch of the allele a little way off, as if the sequence had moved, when
+// the allele in fact carries it in place. Each span from such a deletion to
+// the insertion that balances it is aligned again, and kept if it costs less.
+string realignedMoves(const string& cigar, const string& ref, const string& alt,
+                      const wavefront_aligner_attr_t& attributes, int threads, long position) {
+    const long minMove = 20;
+    const size_t maxSpan = 20000;
+    struct GapBlock {
+        size_t begin, end, refpos, altpos, deleted, inserted;
+        long net() const { return static_cast<long>(deleted) - static_cast<long>(inserted); }
+    };
+    vector<GapBlock> blocks;
+    size_t refpos = 0;
+    size_t altpos = 0;
+    for (size_t i = 0; i < cigar.size();) {
+        if (cigar[i] == 'I' || cigar[i] == 'D') {
+            GapBlock block{i, i, refpos, altpos, 0, 0};
+            while (block.end < cigar.size() && (cigar[block.end] == 'I' || cigar[block.end] == 'D')) {
+                if (cigar[block.end] == 'D') ++block.deleted; else ++block.inserted;
+                ++block.end;
+            }
+            refpos += block.deleted;
+            altpos += block.inserted;
+            blocks.push_back(block);
+            i = block.end;
+        } else {
+            ++refpos;
+            ++altpos;
+            ++i;
+        }
+    }
+    const auto sketch = [&](const GapBlock& block, bool deletion, uint64_t mask) {
+        return deletion ? sampledKmers(ref.substr(block.refpos, block.deleted), mask)
+                        : sampledKmers(alt.substr(block.altpos, block.inserted), mask);
+    };
+    const auto& penalties = attributes.affine2p_penalties;
+    // WFA2 scores with Eizenga's rescaling when the match score is negative
+    const auto wfaScore = [&](long cost, size_t refLength, size_t altLength) {
+        return penalties.match < 0 ? 2 * cost - penalties.match * static_cast<long>(refLength + altLength) : cost;
+    };
+    string refined;
+    size_t copied = 0;
+    for (size_t a = 0; a < blocks.size(); ++a) {
+        const auto& first = blocks[a];
+        const long moved = labs(first.net());
+        if (first.begin < copied || moved < minMove) continue;
+        const bool firstDeletes = first.net() > 0;
+        const vector<uint64_t> firstSketches[2] = {sketch(first, firstDeletes, 0), sketch(first, firstDeletes, 15)};
+        long balance = 0;
+        for (size_t b = a + 1; b < blocks.size(); ++b) {
+            const auto& second = blocks[b];
+            const size_t distance = second.refpos - (first.refpos + first.deleted);
+            const size_t refEnd = second.refpos + second.deleted;
+            const size_t altEnd = second.altpos + second.inserted;
+            if (distance > static_cast<size_t>(4 * moved + 100)
+                || refEnd - first.refpos > maxSpan || altEnd - first.altpos > maxSpan) {
+                break;
+            }
+            balance += second.net();
+            const long larger = max(moved, labs(balance));
+            const bool balances = (first.net() > 0) != (balance > 0)
+                && labs(balance) >= minMove
+                && 2 * min(moved, labs(balance)) >= larger
+                && distance <= static_cast<size_t>(2 * larger + 100)
+                && sharedFraction(firstSketches[larger >= 2000], sketch(second, !firstDeletes, larger >= 2000 ? 15 : 0))
+                    >= (larger >= 2000 ? 0.2 : 0.5);
+            if (balances) {
+                const size_t refLength = refEnd - first.refpos;
+                const size_t altLength = altEnd - first.altpos;
+                const long before = cigarCost(cigar.substr(first.begin, second.end - first.begin), penalties);
+                const long limit = min<long>(wfaScore(before, refLength, altLength), INT_MAX - 1);
+                const auto start = std::chrono::steady_clock::now();
+                const auto after = boundedAlign(attributes, threads, static_cast<int>(limit),
+                                                ref.c_str() + first.refpos, refLength, alt.c_str() + first.altpos, altLength);
+                reportTiming("move", position, refLength, altLength, start, after.finished ? after.score : -1);
+                if (after.finished && cigarCost(after.cigar, penalties) < before) {
+                    refined.append(cigar, copied, first.begin - copied);
+                    refined += after.cigar;
+                    copied = second.end;
+                    break;
+                }
+            }
+        }
+    }
+    refined.append(cigar, copied, string::npos);
+    return refined;
+}
+
 // Aligns every allele to REF, taking a shortcut through an allele that is
 // already aligned when the two are alike: allele-to-allele alignments are
 // cheap, and alignments of long alleles to REF are not.
@@ -345,8 +451,9 @@ vector<string> chainedCigars(const string& ref, const vector<string>& alts, cons
             const auto hop = boundedAlign(attributes, threads, limit, via.c_str(), via.size(), alt.c_str(), alt.size());
             reportTiming(hop.finished ? "hop" : "hopfail", position, via.size(), alt.size(), start, hop.score);
             if (hop.finished) {
-                cigars[a] = realignedGapBlocks(composedCigar(cigars[parent], hop.cigar, ref, alt),
-                                               ref, alt, attributes, threads, options.maxScore, position);
+                cigars[a] = realignedMoves(realignedGapBlocks(composedCigar(cigars[parent], hop.cigar, ref, alt),
+                                                              ref, alt, attributes, threads, options.maxScore, position),
+                                           ref, alt, attributes, threads, position);
                 done = true;
             }
         }
