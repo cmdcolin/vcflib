@@ -65,7 +65,14 @@ PYBIND11_MODULE(pyvcflib, m)
 
   py::class_<WfaVariant, Variant>(m, "WfaVariant", "WFA VCF record")
       .def(py::init<VariantCallFile &>() )
-      .def("wfa_parsedAlternates", &WfaVariant::wfa_parsedAlternates);
+      .def("wfa_parsedAlternates", [](WfaVariant& variant, bool includePreviousBaseForIndels, bool useMNPs,
+                                      bool useEntropy, string flankingRefLeft, string flankingRefRight,
+                                      wavefront_aligner_attr_t* wfaParams, int invKmerLen, int invMinLen,
+                                      int threads, bool debug) {
+          return variant.wfa_parsedAlternates(includePreviousBaseForIndels, useMNPs, useEntropy,
+                                              flankingRefLeft, flankingRefRight, wfaParams,
+                                              invKmerLen, invMinLen, threads, debug);
+      });
 
   py::class_<VariantCallFile>(m, "VariantCallFile", "VCF file")
       .def(py::init())

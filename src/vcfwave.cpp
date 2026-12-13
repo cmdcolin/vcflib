@@ -136,6 +136,14 @@ options:
                             is preserved. Peak memory grows ~0.7GB per concurrent big site.
     -w, --wfa-threads M     Legacy: M cores inside each WFA alignment, one record at a time
                             (default 1). Mutually exclusive with -t.
+    -C, --chain-length LEN  In records with an allele of LEN bp or more, align each ALT to the
+                            most similar allele already aligned and carry that alignment over
+                            to REF, instead of aligning every ALT to REF (default: off).
+    -S, --max-score N       Stop an alignment to REF once its score is N above the cost of
+                            one gap spanning the length difference, then align the allele
+                            piecewise between k-mers it shares uniquely with REF. A piece
+                            that still passes the limit becomes one replacement. Output stays
+                            lossless (default: no limit).
     --keep-nested           Also decompose records nested in another record (LV>0 with a PS
                             parent, as written by vg deconstruct -a). By default they are
                             dropped when their parent is written, decomposed or as is
@@ -168,6 +176,7 @@ int main(int argc, char** argv) {
     bool quiet    = false;
     bool debug    = false;
     bool keepNested = false;
+    WfaChainOptions chainOptions;
 
     int thread_count = 1;
     int wfa_thread_count = 1;
@@ -198,12 +207,14 @@ int main(int argc, char** argv) {
                 {"quiet", no_argument, nullptr, 'q'},
                 {"debug", no_argument, nullptr, 'd'},
                 {"keep-nested", no_argument, nullptr, 'N'},
+                {"chain-length", required_argument, nullptr, 'C'},
+                {"max-score", required_argument, nullptr, 'S'},
                 {nullptr, 0, nullptr, 0}
             };
         /* getopt_long stores the option index here. */
         int option_index = 0;
 
-        c = getopt_long (argc, argv, "nqdhkt:w:L:p:K:I:f:",
+        c = getopt_long (argc, argv, "nqdhkt:w:L:p:K:I:f:C:S:",
                          long_options, &option_index);
 
         if (c == -1)
@@ -245,6 +256,14 @@ int main(int argc, char** argv) {
 
         case 'N':
             keepNested = true;
+            break;
+
+        case 'C':
+            chainOptions.minLength = atol(optarg);
+            break;
+
+        case 'S':
+            chainOptions.maxScore = atoi(optarg);
             break;
 
         case 'h':
@@ -376,7 +395,8 @@ int main(int argc, char** argv) {
                                 inv_sketch_kmer,
                                 min_inv_len,
                                 wfa_thread_count, // cores per WFA alignment (-w); parallelism is mainly across records
-                                debug);  // bool debug=false
+                                debug,  // bool debug=false
+                                &chainOptions);
 
         if (nextGen) {
             // The following section post-process the results of wavefront and

@@ -13,6 +13,17 @@
 
 namespace vcflib {
 
+struct WfaChainOptions {
+    // Records whose REF or longest ALT reaches this length align each ALT to
+    // the most similar allele already aligned instead of always to REF, then
+    // carry that alignment over to REF. 0 turns this off.
+    size_t minLength = 0;
+    // An alignment to REF is given up once its score passes the cost of one
+    // gap covering the length difference by this much, and the allele is
+    // written as one replacement. 0 means no limit.
+    int maxScore = 0;
+};
+
 class WfaVariant : public Variant
 {
 
@@ -30,7 +41,8 @@ public:
            int invKmerLen = 17,
            int invMinLen = 1000,
            int threads = 1,
-           bool debug = false);
+           bool debug = false,
+           const WfaChainOptions* chainOptions = nullptr);
 };
 
 }
