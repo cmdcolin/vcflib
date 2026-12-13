@@ -381,8 +381,7 @@ int main(int argc, char** argv) {
             // The following section post-process the results of wavefront and
             // updates AC, AF and genotype values
             struct trackinfo {
-                size_t pos0 = 0;
-                string ref0, alt0, ref1, algn;
+                string ref1, algn;
                 size_t pos1 = 0;
                 vector<int> allele_numbers;
                 int relpos;
@@ -396,8 +395,7 @@ int main(int argc, char** argv) {
                 string origin;
                 RecGenotypes genotypes;
             };
-            typedef map<string, trackinfo> TrackInfo;
-            TrackInfo unique; // Track all alleles
+            map<pair<size_t, string>, trackinfo> unique;
 
             static const vector<string> no_values;
             const auto info_values = [&](const string& key) -> const vector<string>& {
@@ -414,7 +412,9 @@ int main(int argc, char** argv) {
             };
 
             // Unpack wavefront results and set values for each unique allele
+            size_t altOrdinal = 0;
             for (const auto& [alt0, wfvalue] : varAlleles) {
+                ++altOrdinal;
                 bool is_inv = wfvalue.second;
                 long leftmostAnchor = var.position;
                 for (const auto& wfmatch: wfvalue.first) {
@@ -453,11 +453,7 @@ int main(int argc, char** argv) {
                             throw std::runtime_error("Unexpected value error for allele (inv="+to_string(is_inv)+ " " + alt0 + ")");
                         }
 
-                        const string wftag = alt0 + ":" + to_string(wfpos) + ":" + ref + "/" + aligned;
-                        auto& u = unique[wftag];
-                        u.pos0 = var.position;
-                        u.ref0 = var.ref;
-                        u.alt0 = alt0;
+                        auto& u = unique[{altOrdinal, to_string(wfpos) + ":" + ref + "/" + aligned}];
                         u.ref1 = ref;
                         u.algn = aligned;
                         u.pos1 = wfpos;
