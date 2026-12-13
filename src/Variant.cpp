@@ -1919,11 +1919,12 @@ bool VariantCallFile::advanceLine(bool& heldByRegion) {
     const bool holdsRecord = !line.empty() && line[0] != '#';
     const bool atFirstRecord = firstRecord && !justSetRegion;
     heldByRegion = !atFirstRecord && usingTabix && justSetRegion && holdsRecord;
-    const bool found = atFirstRecord || heldByRegion
-        ? holdsRecord
-        : usingTabix
-            ? tabixFile->getNextLine(line)
-            : static_cast<bool>(std::getline(*file, line));
+    // parseHeader stops a plain file at its first line that is not a header,
+    // so that line is a record even when it is blank; parse rejects it.
+    const bool found = atFirstRecord
+        ? holdsRecord || !usingTabix
+        : heldByRegion
+            || (usingTabix ? tabixFile->getNextLine(line) : static_cast<bool>(std::getline(*file, line)));
     if (found && (atFirstRecord || heldByRegion)) {
         firstRecord = false;
     }
