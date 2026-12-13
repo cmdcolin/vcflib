@@ -164,6 +164,8 @@ The records in vcfwave-edge-cases.vcf check that
 - existing TYPE and LEN INFO fields are replaced, not repeated
 - samples without GT get a missing genotype
 - an ALT listed twice is one allele, with both its genotypes and AC
+- a nested record listed before its parent at the same position is dropped
+  like any other nested record
 
 ```python
 >>> sh("vcfwave --quiet ../samples/vcfwave-edge-cases.vcf|grep -v ^\#")
@@ -178,6 +180,8 @@ chr1	404	typed_2	A	T	50	.	AC=1;AN=4;TYPE=snp;LEN=1;ORIGIN=chr1:400	GT	0/1	./.	1
 chr1	500	nogt_1	A	T	50	.	ORIGIN=chr1:500;LEN=1;TYPE=snp	GT	.	.	.
 chr1	504	nogt_2	A	T	50	.	ORIGIN=chr1:500;LEN=1;TYPE=snp	GT	.	.	.
 chr1	600	dupalt_1	AC	A	50	.	AC=3;AN=6;ORIGIN=chr1:600;LEN=1;TYPE=del	GT	1|1	1|0	0|0
+chr1	700	parent_1	ACG	A	50	.	AC=1;AN=6;LV=0;ORIGIN=chr1:700;LEN=2;TYPE=del	GT	1|0	0|0	0|0
+chr1	704	parent_2	A	T	50	.	AC=1;AN=6;LV=0;ORIGIN=chr1:700;LEN=1;TYPE=snp	GT	0|0	0|1	0|0
 
 ```
 
@@ -229,7 +233,7 @@ haplotypes ok: 54468, failing: 0, overlapping across records: 0
 >>> roundtrip("../samples/grch38#chr8_36353854-36453166.vcf", "--keep-nested")
 haplotypes ok: 71111, failing: 0, overlapping across records: 1012
 >>> roundtrip("../samples/vcfwave-edge-cases.vcf")
-haplotypes ok: 32, failing: 0, overlapping across records: 0
+haplotypes ok: 38, failing: 0, overlapping across records: 0
 
 ```
 

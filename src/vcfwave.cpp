@@ -9,6 +9,7 @@
 */
 
 #include <algorithm>
+#include <numeric>
 #include <map>
 #include <string>
 #include <tuple>
@@ -692,6 +693,41 @@ int main(int argc, char** argv) {
     string covering_contig;
     size_t nested_skipped = 0;
 
+    // Records at one position are decided together, because a nested record
+    // can come before its parent there; parents are decided first, and the
+    // records kept are written in input order.
+    vector<WfaVariant> site;
+    const auto level = [](const Variant& v) {
+        const auto lv = v.info.find("LV");
+        return lv == v.info.end() || lv->second.empty() ? 0 : atoi(lv->second.front().c_str());
+    };
+    const auto flush_site = [&](vector<WfaVariant>& batch) {
+        vector<size_t> order(site.size());
+        iota(order.begin(), order.end(), 0);
+        stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return level(site[a]) < level(site[b]); });
+        vector<bool> covered(site.size(), false);
+        for (const size_t i : order) {
+            const auto& v = site[i];
+            const auto parent = v.info.find("PS");
+            covered[i] = !keepNested && parent != v.info.end() && !parent->second.empty()
+                && parent->second.front() != "." && covering_snarls.count(parent->second.front());
+            if (!keepNested && v.id != "." && (covered[i] || !exceeds_max_length(v))) {
+                const long end = v.position + (long)v.ref.size() - 1;
+                auto& known_end = covering_snarls[v.id];
+                known_end = max(known_end, end);
+                covering_ends.emplace(end, v.id);
+            }
+        }
+        for (size_t i = 0; i < site.size(); ++i) {
+            if (covered[i]) {
+                ++nested_skipped;
+            } else {
+                batch.push_back(std::move(site[i]));
+            }
+        }
+        site.clear();
+    };
+
     bool eof = false;
     while (!eof) {
         vector<WfaVariant> batch;
@@ -699,6 +735,9 @@ int main(int argc, char** argv) {
         while (batch.size() < batch_size) {
             WfaVariant v(variantFile);
             if (!variantFile.getNextVariant(v)) { eof = true; break; }
+            if (!site.empty() && (v.sequenceName != site.front().sequenceName || v.position != site.front().position)) {
+                flush_site(batch);
+            }
             if (v.sequenceName != covering_contig) {
                 covering_snarls.clear();
                 covering_ends.clear();
@@ -712,21 +751,9 @@ int main(int argc, char** argv) {
                 }
                 covering_ends.erase(covering_ends.begin());
             }
-            const auto parent = v.info.find("PS");
-            const bool covered = !keepNested && parent != v.info.end() && !parent->second.empty()
-                && parent->second.front() != "." && covering_snarls.count(parent->second.front());
-            if (!keepNested && v.id != "." && (covered || !exceeds_max_length(v))) {
-                const long end = v.position + (long)v.ref.size() - 1;
-                auto& known_end = covering_snarls[v.id];
-                known_end = max(known_end, end);
-                covering_ends.emplace(end, v.id);
-            }
-            if (covered) {
-                ++nested_skipped;
-            } else {
-                batch.push_back(std::move(v));
-            }
+            site.push_back(std::move(v));
         }
+        if (eof) flush_site(batch);
         if (batch.empty()) break;
 
         vector<string> outputs(batch.size());
