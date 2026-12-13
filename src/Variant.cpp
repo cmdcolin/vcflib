@@ -1102,6 +1102,13 @@ VariantFieldType Variant::infoType(const string& key) {
     /*
       This is the main outputter of VCF records/lines
     */
+    static void writeJoined(ostream& out, const vector<string>& values, char delimiter) {
+        for (size_t i = 0; i < values.size(); ++i) {
+            if (i > 0) out << delimiter;
+            out << values[i];
+        }
+    }
+
     ostream& operator<<(ostream& out, Variant& var) {
         // ensure there are no empty fields
         if (var.sequenceName.empty()) var.sequenceName = ".";
@@ -1147,31 +1154,22 @@ VariantFieldType Variant::infoType(const string& key) {
             std::sort(missing_keys.begin(), missing_keys.end());
 
             ordered_keys.insert(ordered_keys.end(), missing_keys.begin(), missing_keys.end());
-            // output the ordered info fields
-            string s = "";
+            bool written = false;
             for (const auto& name: ordered_keys) {
                 const auto& value = var.info[name];
                 if (!value.empty()) {
-                    s += name + "=" + join(value, ",") + ";" ;
-                } else {
-                    const auto infoflag = var.infoFlags[name];
-                    if (infoflag == true)
-                        s += name + ";";
+                    out << (written ? ";" : "") << name << "=";
+                    writeJoined(out, value, ',');
+                    written = true;
+                } else if (var.infoFlags[name]) {
+                    out << (written ? ";" : "") << name;
+                    written = true;
                 }
             }
-            auto len = s.length();
-            if (len)
-                out << s.substr(0, len-1); // chop s1.substr(0, i-1);
         }
         if (!var.format.empty()) {
             out << "\t";
-            string format = "";
-            for (const auto& f: var.format) {
-                format += f + ":";
-            }
-            auto len = format.length();
-            if (len)
-                out << format.substr(0, len-1); // chop s1.substr(0, i-1);
+            writeJoined(out, var.format, ':');
             for (const auto& s: var.outputSampleNames) {
                 out << "\t";
                 const auto sampleItr = var.samples.find(s);
@@ -1186,7 +1184,7 @@ VariantFieldType Variant::infoType(const string& key) {
                             const auto g = sample.find(*f);
                             out << ((f == var.format.begin()) ? "" : ":");
                             if (g != sample.end() && !g->second.empty()) {
-                                out << join(g->second, ",");
+                                writeJoined(out, g->second, ',');
                             } else {
                                 out << ".";
                             }
