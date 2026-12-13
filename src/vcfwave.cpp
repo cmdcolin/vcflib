@@ -149,6 +149,10 @@ options:
                             parent, as written by vg deconstruct -a). By default they are
                             dropped when their parent is written, decomposed or as is
                             (-L), because the parent already contains that variation.
+    --keep-at               Copy INFO/AT, the graph paths of REF and the source ALT, onto the
+                            records decomposed from that ALT. By default it is dropped there,
+                            as it describes the whole source allele; ORIGIN links each record
+                            to its source.
     --quiet                 Do not display progress bar.
     -d, --debug             Debug mode.
 
@@ -177,6 +181,7 @@ int main(int argc, char** argv) {
     bool quiet    = false;
     bool debug    = false;
     bool keepNested = false;
+    bool keepAT = false;
     WfaChainOptions chainOptions;
     chainOptions.minLength = 10000;
     chainOptions.maxScore = 20000;
@@ -210,6 +215,7 @@ int main(int argc, char** argv) {
                 {"quiet", no_argument, nullptr, 'q'},
                 {"debug", no_argument, nullptr, 'd'},
                 {"keep-nested", no_argument, nullptr, 'N'},
+                {"keep-at", no_argument, nullptr, 1002},
                 {"chain-length", required_argument, nullptr, 'C'},
                 {"max-score", required_argument, nullptr, 'S'},
                 {nullptr, 0, nullptr, 0}
@@ -259,6 +265,10 @@ int main(int argc, char** argv) {
 
         case 'N':
             keepNested = true;
+            break;
+
+        case 1002:
+            keepAT = true;
             break;
 
         case 'C':
@@ -637,7 +647,7 @@ int main(int argc, char** argv) {
                     newvar.info["AN"] = vector<string>{ to_string(v.AN) };
                 }
                 // AT names one ALT's path, so it is dropped when several ALTs share the allele
-                if (v.sources == 1 && v.AT_index > 0 && !AT_values[v.AT_index].empty()) {
+                if ((keepAT || v.is_inv) && v.sources == 1 && v.AT_index > 0 && !AT_values[v.AT_index].empty()) {
                     newvar.info["AT"] = vector<string>{ AT_values[0], AT_values[v.AT_index] };
                 } else {
                     newvar.info.erase("AT");

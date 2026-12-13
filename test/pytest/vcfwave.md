@@ -68,7 +68,7 @@ Current command line options:
 
 ```
 
->>> head("vcfwave -h",43)
+>>> head("vcfwave -h",47)
 >
 usage: vcfwave [options] [file]
 >
@@ -106,6 +106,10 @@ options:
                             parent, as written by vg deconstruct -a). By default they are
                             dropped when their parent is written, decomposed or as is
                             (-L), because the parent already contains that variation.
+    --keep-at               Copy INFO/AT, the graph paths of REF and the source ALT, onto the
+                            records decomposed from that ALT. By default it is dropped there,
+                            as it describes the whole source allele; ORIGIN links each record
+                            to its source.
     --quiet                 Do not display progress bar.
     -d, --debug             Debug mode.
 >
@@ -130,11 +134,11 @@ This aligns and adjusts the genotypes accordingly splitting into multiple record
 ```python
 
 >>> sh("vcfwave -L 1000 ../samples/10158243.vcf|grep -v ^\#")
-grch38#chr4	10158243	>3655>3662_1	ACCCCCA	A	60	.	AC=3;AF=0.033708;AN=89;AT=>3655>3656>3657>3658>3659>3660>3662,>3655>3656>3657>3660>3662;NS=45;LV=0;ORIGIN=grch38#chr4:10158243;LEN=6;TYPE=del	GT	0|0	0|0	0|0	0|0	0|0	0|1	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	1|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|1	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0
+grch38#chr4	10158243	>3655>3662_1	ACCCCCA	A	60	.	AC=3;AF=0.033708;AN=89;NS=45;LV=0;ORIGIN=grch38#chr4:10158243;LEN=6;TYPE=del	GT	0|0	0|0	0|0	0|0	0|0	0|1	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	1|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|1	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0
 grch38#chr4	10158243	>3655>3662_2	ACCCCCACCCCCA	A	60	.	AC=65;AF=0.730337;AN=89;NS=45;LV=0;ORIGIN=grch38#chr4:10158243;LEN=12;TYPE=del	GT	0|0	1|1	1|1	1|0	1|1	0|0	0|1	0|1	1|1	1|1	1|1	1|1	1|1	1|1	1|1	0|0	1|1	1|1	1|1	1|0	1|0	1|0	1|0	1|1	1|1	1|0	1|1	1|1	0|0	1|0	1|1	0|1	1|1	1|1	0|1	1|0	1|1	1|1	0|1	1|1	1|1	1|0	1|0	1|1	0
-grch38#chr4	10158243	>3655>3662_3	ACCCCCACCCCCAC	A	60	.	AC=3;AF=0.033708;AN=89;AT=>3655>3656>3657>3658>3659>3660>3662,>3655>3660>3662;NS=45;LV=0;ORIGIN=grch38#chr4:10158243;LEN=13;TYPE=del	GT	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	1|0	0|1	0|0	0|0	0|0	0|0	0|0	0|0	0|1	0|0	0
-grch38#chr4	10158255	>3655>3662_4	AC	A	60	.	AC=2;AF=0.022472;AN=89;AT=>3655>3656>3657>3658>3659>3660>3662,>3655>3656>3657>3658>3660>3662;NS=45;LV=0;ORIGIN=grch38#chr4:10158243;LEN=1;TYPE=del	GT	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|1	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	1|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0
-grch38#chr4	10158257	>3655>3662_5	C	A	60	.	AC=1;AF=0.011236;AN=89;AT=>3655>3656>3657>3658>3659>3660>3662,>3655>3656>3661>3662;NS=45;LV=0;ORIGIN=grch38#chr4:10158243;LEN=1;TYPE=snp	GT	0|0	0|0	0|0	0|0	1|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0
+grch38#chr4	10158243	>3655>3662_3	ACCCCCACCCCCAC	A	60	.	AC=3;AF=0.033708;AN=89;NS=45;LV=0;ORIGIN=grch38#chr4:10158243;LEN=13;TYPE=del	GT	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	1|0	0|1	0|0	0|0	0|0	0|0	0|0	0|0	0|1	0|0	0
+grch38#chr4	10158255	>3655>3662_4	AC	A	60	.	AC=2;AF=0.022472;AN=89;NS=45;LV=0;ORIGIN=grch38#chr4:10158243;LEN=1;TYPE=del	GT	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|1	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	1|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0
+grch38#chr4	10158257	>3655>3662_5	C	A	60	.	AC=1;AF=0.011236;AN=89;NS=45;LV=0;ORIGIN=grch38#chr4:10158243;LEN=1;TYPE=snp	GT	0|0	0|0	0|0	0|0	1|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0|0	0
 
 
 ```
