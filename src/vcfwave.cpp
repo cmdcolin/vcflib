@@ -487,19 +487,22 @@ int main(int argc, char** argv) {
                 genotypes.push_back(std::move(parsed.alleles));
                 separators.push_back(std::move(parsed.separators));
             }
-            // Now plug in the new indices for listed genotypes
-            for (auto& [_,aln]: unique) {
-                const auto& numbers = aln.allele_numbers;
-                aln.genotypes = genotypes;
-                for (auto& gt: aln.genotypes) {
-                    for (auto& g: gt) {
-                        if (find(numbers.begin(), numbers.end(), g) != numbers.end())
-                            g = 1; // one genotype in play
-                        else if (g != ALLELE_NULL2)
-                            g = 0;
-                    }
+            // Each primitive starts from the all-reference genotypes and gains
+            // the haplotypes of every ALT that produced it.
+            vector<vector<pair<size_t, size_t> > > haplotypesOfAlt(var.alt.size());
+            RecGenotypes referenceGenotypes = genotypes;
+            for (size_t s = 0; s < genotypes.size(); ++s) {
+                for (size_t k = 0; k < genotypes[s].size(); ++k) {
+                    const int g = genotypes[s][k];
+                    if (g >= 1 && static_cast<size_t>(g) <= var.alt.size()) haplotypesOfAlt[g - 1].emplace_back(s, k);
+                    if (g != ALLELE_NULL2) referenceGenotypes[s][k] = 0;
                 }
             }
+            const auto mark_carriers = [&](RecGenotypes& target, const vector<int>& allele_numbers) {
+                for (const int n : allele_numbers) {
+                    for (const auto& [s, k] : haplotypesOfAlt[n - 1]) target[s][k] = 1;
+                }
+            };
 
             // Merge records that describe the exact same variant (in
             // earlier jargon a 'primitive allele') in a new dict named
@@ -509,17 +512,15 @@ int main(int argc, char** argv) {
                 const auto ntag = make_tuple(v.pos1, v.ref1, v.algn, v.is_inv);
                 const auto existing = track_variants.find(ntag);
                 if (existing == track_variants.end()) {
+                    v.genotypes = referenceGenotypes;
+                    mark_carriers(v.genotypes, v.allele_numbers);
                     track_variants.emplace(ntag, std::move(v));
                 } else {
                     auto& merged = existing->second;
                     merged.sources += v.sources;
                     merged.AC = add_counts(merged.AC, v.AC);
                     merged.AF = add_counts(merged.AF, v.AF);
-                    for (size_t s = 0; s < merged.genotypes.size(); ++s) {
-                        for (size_t k = 0; k < merged.genotypes[s].size(); ++k) {
-                            if (v.genotypes[s][k] == 1) merged.genotypes[s][k] = 1;
-                        }
-                    }
+                    mark_carriers(merged.genotypes, v.allele_numbers);
                 }
             }
             unique.clear();
