@@ -68,7 +68,7 @@ Current command line options:
 
 ```
 
->>> head("vcfwave -h",43)
+>>> head("vcfwave -h",47)
 >
 usage: vcfwave [options] [file]
 >
@@ -106,6 +106,10 @@ options:
                             parent, as written by vg deconstruct -a). By default they are
                             dropped when their parent is written, decomposed or as is
                             (-L), because the parent already contains that variation.
+    --drop-at               Drop INFO/AT, the graph paths of REF and the source ALT, from
+                            decomposed records. It describes the whole source allele and can
+                            dominate the output size; ORIGIN still links each record to its
+                            source. Records written whole keep AT.
     --quiet                 Do not display progress bar.
     -d, --debug             Debug mode.
 >
