@@ -1903,45 +1903,47 @@ bool VariantCallFile::parseHeader(string& hs) {
     return true;
 }
 
+bool VariantCallFile::advanceLine(bool& heldByRegion) {
+    const bool holdsRecord = !line.empty() && line[0] != '#';
+    const bool atFirstRecord = firstRecord && !justSetRegion;
+    heldByRegion = !atFirstRecord && usingTabix && justSetRegion && holdsRecord;
+    const bool found = atFirstRecord || heldByRegion
+        ? holdsRecord
+        : usingTabix
+            ? tabixFile->getNextLine(line)
+            : static_cast<bool>(std::getline(*file, line));
+    if (found && (atFirstRecord || heldByRegion)) {
+        firstRecord = false;
+    }
+    if (heldByRegion) {
+        justSetRegion = false;
+    }
+    if (!atFirstRecord || found) {
+        _done = !found;
+    }
+    return found;
+}
+
 bool VariantCallFile::getNextVariant(Variant& var) {
-        if (firstRecord && !justSetRegion) {
-            if (!line.empty() && line.substr(0,1) != "#") {
-                var.parse(line, parseSamples);
-                firstRecord = false;
-                _done = false;
-                return true;
-            } else {
-                return false;
-            }
+    bool heldByRegion = false;
+    const bool found = advanceLine(heldByRegion);
+    if (found) {
+        var.parse(line, parseSamples);
+        if (heldByRegion) {
+            line.clear();
         }
-        if (usingTabix) {
-            if (justSetRegion && !line.empty() && line.substr(0,1) != "#") {
-                if (firstRecord) {
-                    firstRecord = false;
-                }
-                var.parse(line, parseSamples);
-                line.clear();
-                justSetRegion = false;
-                _done = false;
-                return true;
-            } else if (tabixFile->getNextLine(line)) {
-                var.parse(line, parseSamples);
-                _done = false;
-                return true;
-            } else {
-                _done = true;
-                return false;
-            }
-        } else {
-            if (std::getline(*file, line)) {
-                var.parse(line, parseSamples);
-                _done = false;
-                return true;
-            } else {
-                _done = true;
-                return false;
-            }
-        }
+    }
+    return found;
+}
+
+bool VariantCallFile::getNextLine(string& record) {
+    bool heldByRegion = false;
+    const bool found = advanceLine(heldByRegion);
+    if (found) {
+        record.clear();
+        record.swap(line);
+    }
+    return found;
 }
 
 bool VariantCallFile::setRegion(const string& seq, long int start, long int end) {
