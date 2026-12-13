@@ -216,6 +216,23 @@ ALL_VALID
 
 ```
 
+Decomposition loses nothing: on every haplotype, the records decomposed
+from an input record spell out the allele its genotype names, and records
+from different input records never overlap. With `--keep-nested` the nested
+records overlap their parents by design:
+
+```
+
+>>> from vcfwave_roundtrip import roundtrip
+>>> roundtrip("../samples/grch38#chr8_36353854-36453166.vcf")
+haplotypes ok: 54468, failing: 0, overlapping across records: 0
+>>> roundtrip("../samples/grch38#chr8_36353854-36453166.vcf", "--keep-nested")
+haplotypes ok: 71111, failing: 0, overlapping across records: 1012
+>>> roundtrip("../samples/vcfwave-edge-cases.vcf")
+haplotypes ok: 32, failing: 0, overlapping across records: 0
+
+```
+
 # LICENSE
 
 Copyright 2022-2025 (C) Erik Garrison, Pjotr Prins and vcflib contributors. MIT licensed.
