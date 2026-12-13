@@ -10,8 +10,13 @@
 
 #include <algorithm>
 #include <numeric>
+#include <condition_variable>
+#include <deque>
 #include <map>
+#include <mutex>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -79,6 +84,61 @@ Primitive leftAligned(Primitive p, const string& recordRef, long recordPosition,
         }
     }
     return p;
+}
+
+// The parts of a record that decide, in input order, whether it is decomposed;
+// the full parse is left to the worker threads.
+struct RecordOutline {
+    size_t fields = 0;
+    string contig, id, parent;
+    bool has_parent = false;
+    int level = 0;
+    long position = 0;
+    size_t ref_length = 0;
+};
+
+// The first value of an INFO key, read the way Variant::parse reads it.
+pair<bool, string> firstInfoValue(string_view info, string_view key) {
+    pair<bool, string> value{false, ""};
+    size_t start = 0;
+    while (!value.first && start <= info.size()) {
+        const size_t end = min(info.find(';', start), info.size());
+        const string_view field = info.substr(start, end - start);
+        const size_t equals = field.find('=');
+        if (field.substr(0, equals) == key && equals != string_view::npos
+            && field.find('=', equals + 1) == string_view::npos) {
+            const string_view values = field.substr(equals + 1);
+            value = {true, string(values.substr(0, values.find(',')))};
+        }
+        start = end + 1;
+    }
+    return value;
+}
+
+RecordOutline outlineOf(const string& line) {
+    RecordOutline outline;
+    const string_view record(line);
+    size_t start = 0;
+    while (start <= record.size()) {
+        const size_t end = min(record.find('\t', start), record.size());
+        const string_view field = record.substr(start, end - start);
+        switch (outline.fields) {
+            case 0: outline.contig = field; break;
+            case 1: outline.position = strtoll(string(field).c_str(), nullptr, 10); break;
+            case 2: outline.id = field; break;
+            case 3: outline.ref_length = field.size(); break;
+            case 7: {
+                tie(outline.has_parent, outline.parent) = firstInfoValue(field, "PS");
+                const auto level = firstInfoValue(field, "LV");
+                outline.level = level.first ? atoi(level.second.c_str()) : 0;
+                break;
+            }
+            default: break;
+        }
+        ++outline.fields;
+        start = end + 1;
+    }
+    return outline;
 }
 
 // vcfwave writes its own values for these fields, so its definition replaces
@@ -734,15 +794,14 @@ int main(int argc, char** argv) {
         }
     }; // end process_record lambda
 
-    // ---- Record-level parallel driver ----
-    // Records are independent, but parsing mutates the shared file stream, so we
-    // read a batch serially, decompose the records in the batch concurrently
-    // (one thread per record; each WFA alignment runs single-threaded), then
-    // emit results in input order. This scales ~linearly with cores, unlike
-    // WFA-internal threading which plateaus around 2-3x. Peak memory grows with
-    // the number of threads (each big alignment needs ~0.7GB).
-    const int nthreads = max(1, thread_count);
-    const size_t batch_size = (size_t)nthreads * 8;
+    // Records are independent, but reading mutates the shared file stream and
+    // output keeps input order. The main thread reads records into a window
+    // and writes them from its front as they finish; workers decompose the
+    // rest of the window meanwhile, so one slow record does not idle the
+    // other threads. The window is bounded by the input bytes it holds.
+    const size_t nthreads = max(1, thread_count);
+    const size_t window_bytes = 64 << 20;
+    const size_t window_records = nthreads * 1024;
 
     // IDs of records on the current contig whose variation is written, either
     // decomposed or by an ancestor; their nested records (LV>0, PS = parent ID) are
@@ -753,103 +812,176 @@ int main(int argc, char** argv) {
     string covering_contig;
     size_t nested_skipped = 0;
 
+    const auto covered_by_parent = [&](const RecordOutline& v) {
+        if (v.contig != covering_contig) {
+            covering_snarls.clear();
+            covering_ends.clear();
+            covering_contig = v.contig;
+        }
+        while (!covering_ends.empty() && covering_ends.begin()->first < v.position) {
+            const auto [end, id] = *covering_ends.begin();
+            const auto snarl = covering_snarls.find(id);
+            if (snarl != covering_snarls.end() && snarl->second <= end) {
+                covering_snarls.erase(snarl);
+            }
+            covering_ends.erase(covering_ends.begin());
+        }
+        const bool covered = !keepNested && v.level > 0 && v.has_parent && v.parent != "." && covering_snarls.count(v.parent);
+        if (!keepNested && v.id != ".") {
+            const long end = v.position + (long)v.ref_length - 1;
+            auto& known_end = covering_snarls[v.id];
+            known_end = max(known_end, end);
+            covering_ends.emplace(end, v.id);
+        }
+        return covered;
+    };
+
+    // Variant::parse exits on these, so the main thread parses such a record
+    // itself once the records before it are written.
+    const auto malformed = [&](const RecordOutline& v) {
+        return v.fields < 7 || (variantFile.parseSamples && v.fields > 8 && v.fields - 9 != variantFile.sampleNames.size());
+    };
+
+    struct Job {
+        string line;
+        size_t bytes;
+        string output;
+        string error;
+        bool done = false;
+    };
+    deque<Job> window;
+    deque<Job*> pending;
+    size_t held_bytes = 0;
+    bool reading = true;
+    bool failed = false;
+    mutex window_mutex;
+    condition_variable work_available, window_changed;
+
+    const auto decompose = [&](Job& job) {
+        // Exceptions must not escape a thread; the main thread reports them in input order.
+        try {
+            WfaVariant record(variantFile);
+            record.parse(job.line, variantFile.parseSamples);
+            string().swap(job.line);
+            ostringstream oss;
+            process_record(record, oss);
+            job.output = oss.str();
+        } catch (const std::exception& e) {
+            job.error = e.what();
+        }
+    };
+
+    vector<thread> workers;
+    for (size_t i = 0; nthreads > 1 && i < nthreads; ++i) {
+        workers.emplace_back([&] {
+            unique_lock<mutex> lock(window_mutex);
+            while (reading || !pending.empty()) {
+                if (pending.empty()) {
+                    work_available.wait(lock);
+                } else {
+                    Job& job = *pending.front();
+                    pending.pop_front();
+                    lock.unlock();
+                    decompose(job);
+                    lock.lock();
+                    job.done = true;
+                    window_changed.notify_one();
+                }
+            }
+        });
+    }
+
     // Records at one position are decided together, because a nested record
     // can come before its parent there; parents are decided first, and the
-    // records kept are written in input order.
-    vector<WfaVariant> site;
-    const auto level = [](const Variant& v) {
-        const auto lv = v.info.find("LV");
-        return lv == v.info.end() || lv->second.empty() ? 0 : atoi(lv->second.front().c_str());
-    };
-    const auto flush_site = [&](vector<WfaVariant>& batch) {
+    // records kept are queued in input order.
+    vector<pair<string, RecordOutline> > site;
+    const auto flush_site = [&]() {
         vector<size_t> order(site.size());
         iota(order.begin(), order.end(), 0);
-        stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return level(site[a]) < level(site[b]); });
+        stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return site[a].second.level < site[b].second.level; });
         vector<bool> covered(site.size(), false);
-        for (const size_t i : order) {
-            const auto& v = site[i];
-            const auto parent = v.info.find("PS");
-            covered[i] = !keepNested && level(v) > 0 && parent != v.info.end() && !parent->second.empty()
-                && parent->second.front() != "." && covering_snarls.count(parent->second.front());
-            if (!keepNested && v.id != ".") {
-                const long end = v.position + (long)v.ref.size() - 1;
-                auto& known_end = covering_snarls[v.id];
-                known_end = max(known_end, end);
-                covering_ends.emplace(end, v.id);
-            }
-        }
+        for (const size_t i : order) covered[i] = covered_by_parent(site[i].second);
+        vector<string> kept;
         for (size_t i = 0; i < site.size(); ++i) {
             if (covered[i]) {
                 ++nested_skipped;
             } else {
-                batch.push_back(std::move(site[i]));
+                kept.push_back(std::move(site[i].first));
             }
         }
         site.clear();
+        return kept;
     };
 
+    size_t records_read = 0;
+    string broken_line;
+    bool broken = false;
     bool eof = false;
-    while (!eof) {
-        vector<WfaVariant> batch;
-        batch.reserve(batch_size);
-        while (batch.size() < batch_size) {
-            WfaVariant v(variantFile);
-            if (!variantFile.getNextVariant(v)) { eof = true; break; }
-            if (!site.empty() && (v.sequenceName != site.front().sequenceName || v.position != site.front().position)) {
-                flush_site(batch);
+    unique_lock<mutex> lock(window_mutex);
+    while (!failed && (!eof || !window.empty())) {
+        if (!window.empty() && window.front().done) {
+            const string output = std::move(window.front().output);
+            const string error = std::move(window.front().error);
+            held_bytes -= window.front().bytes;
+            window.pop_front();
+            lock.unlock();
+            if (error.empty()) {
+                cout << output;
+            } else {
+                cerr << "vcfwave: error decomposing record: " << error << endl;
+                failed = true;
             }
-            if (v.sequenceName != covering_contig) {
-                covering_snarls.clear();
-                covering_ends.clear();
-                covering_contig = v.sequenceName;
+            lock.lock();
+        } else if (!eof && (window.size() < nthreads || (held_bytes < window_bytes && window.size() < window_records))) {
+            lock.unlock();
+            string line;
+            eof = !variantFile.getNextLine(line);
+            const RecordOutline outline = eof ? RecordOutline() : outlineOf(line);
+            if (!eof && malformed(outline)) {
+                broken_line = line;
+                broken = true;
+                eof = true;
             }
-            while (!covering_ends.empty() && covering_ends.begin()->first < v.position) {
-                const auto [end, id] = *covering_ends.begin();
-                const auto snarl = covering_snarls.find(id);
-                if (snarl != covering_snarls.end() && snarl->second <= end) {
-                    covering_snarls.erase(snarl);
-                }
-                covering_ends.erase(covering_ends.begin());
-            }
-            site.push_back(std::move(v));
-        }
-        if (eof) flush_site(batch);
-        if (batch.empty()) break;
-
-        vector<string> outputs(batch.size());
-        vector<string> errors(batch.size());
-
-        #pragma omp parallel for schedule(dynamic, 1) num_threads(nthreads)
-        for (size_t i = 0; i < batch.size(); ++i) {
-            // Exceptions must not escape an OpenMP region; capture and report
-            // serially after the parallel loop.
-            try {
-                ostringstream oss;
-                process_record(batch[i], oss);
-                outputs[i] = oss.str();
-            } catch (const std::exception& e) {
-                errors[i] = e.what();
-            }
-        }
-
-        for (size_t i = 0; i < batch.size(); ++i) {
-            if (!errors[i].empty()) {
-                cerr << "vcfwave: error decomposing record: " << errors[i] << endl;
-                exit(1);
-            }
-            cout << outputs[i];
-        }
-
-        if (!quiet && file_size >= 0) {
-            off_t pos = variantFile.file_pos();
-            if (pos >= 0) {
-                amount = (double)pos/(double)file_size;
-                if (amount > prev_amount+0.003) {
-                    prev_amount = amount;
-                    print_progress(amount*100, start);
+            const bool new_site = !site.empty()
+                && (eof || outline.contig != site.front().second.contig || outline.position != site.front().second.position);
+            vector<string> ready = new_site ? flush_site() : vector<string>();
+            if (!eof) site.emplace_back(std::move(line), outline);
+            if (!quiet && file_size >= 0 && ++records_read % 64 == 0) {
+                off_t pos = variantFile.file_pos();
+                if (pos >= 0) {
+                    amount = (double)pos/(double)file_size;
+                    if (amount > prev_amount+0.003) {
+                        prev_amount = amount;
+                        print_progress(amount*100, start);
+                    }
                 }
             }
+            lock.lock();
+            for (auto& kept : ready) {
+                const size_t bytes = kept.size();
+                window.push_back(Job{std::move(kept), bytes});
+                held_bytes += bytes;
+                if (workers.empty()) {
+                    decompose(window.back());
+                    window.back().done = true;
+                } else {
+                    pending.push_back(&window.back());
+                    work_available.notify_one();
+                }
+            }
+        } else {
+            window_changed.wait(lock);
         }
+    }
+    reading = false;
+    pending.clear();
+    lock.unlock();
+    work_available.notify_all();
+    for (auto& worker: workers) worker.join();
+    if (failed) exit(1);
+    if (broken) {
+        WfaVariant record(variantFile);
+        record.parse(broken_line, variantFile.parseSamples);
     }
 
     if (!quiet) {
