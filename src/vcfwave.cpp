@@ -138,12 +138,13 @@ options:
                             (default 1). Mutually exclusive with -t.
     -C, --chain-length LEN  In records with an allele of LEN bp or more, align each ALT to the
                             most similar allele already aligned and carry that alignment over
-                            to REF, instead of aligning every ALT to REF (default: off).
+                            to REF, instead of aligning every ALT to REF (default: 10000;
+                            0 turns it off).
     -S, --max-score N       Stop an alignment to REF once its score is N above the cost of
                             one gap spanning the length difference, then align the allele
                             piecewise between k-mers it shares uniquely with REF. A piece
                             that still passes the limit becomes one replacement. Output stays
-                            lossless (default: no limit).
+                            lossless (default: 20000; 0 means no limit).
     --keep-nested           Also decompose records nested in another record (LV>0 with a PS
                             parent, as written by vg deconstruct -a). By default they are
                             dropped when their parent is written, decomposed or as is
@@ -177,6 +178,8 @@ int main(int argc, char** argv) {
     bool debug    = false;
     bool keepNested = false;
     WfaChainOptions chainOptions;
+    chainOptions.minLength = 10000;
+    chainOptions.maxScore = 20000;
 
     int thread_count = 1;
     int wfa_thread_count = 1;

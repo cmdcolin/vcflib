@@ -68,7 +68,7 @@ Current command line options:
 
 ```
 
->>> head("vcfwave -h",42)
+>>> head("vcfwave -h",43)
 >
 usage: vcfwave [options] [file]
 >
@@ -95,12 +95,13 @@ options:
                             (default 1). Mutually exclusive with -t.
     -C, --chain-length LEN  In records with an allele of LEN bp or more, align each ALT to the
                             most similar allele already aligned and carry that alignment over
-                            to REF, instead of aligning every ALT to REF (default: off).
+                            to REF, instead of aligning every ALT to REF (default: 10000;
+                            0 turns it off).
     -S, --max-score N       Stop an alignment to REF once its score is N above the cost of
                             one gap spanning the length difference, then align the allele
                             piecewise between k-mers it shares uniquely with REF. A piece
                             that still passes the limit becomes one replacement. Output stays
-                            lossless (default: no limit).
+                            lossless (default: 20000; 0 means no limit).
     --keep-nested           Also decompose records nested in another record (LV>0 with a PS
                             parent, as written by vg deconstruct -a). By default they are
                             dropped when their parent is written, decomposed or as is
@@ -231,7 +232,9 @@ ALL_VALID
 Decomposition loses nothing: on every haplotype, the records decomposed
 from an input record spell out the allele its genotype names, and records
 from different input records never overlap. With `--keep-nested` the nested
-records overlap their parents by design:
+records overlap their parents by design. Tiny `-C` and `-S` values, which
+force chained alignment and the piecewise fallback almost everywhere, keep
+every haplotype too:
 
 ```
 
@@ -241,6 +244,10 @@ haplotypes ok: 54468, failing: 0, overlapping across records: 0
 >>> roundtrip("../samples/grch38#chr8_36353854-36453166.vcf", "--keep-nested")
 haplotypes ok: 71111, failing: 0, overlapping across records: 1012
 >>> roundtrip("../samples/vcfwave-edge-cases.vcf")
+haplotypes ok: 38, failing: 0, overlapping across records: 0
+>>> roundtrip("../samples/grch38#chr8_36353854-36453166.vcf", "-C", "100", "-S", "50")
+haplotypes ok: 54468, failing: 0, overlapping across records: 0
+>>> roundtrip("../samples/vcfwave-edge-cases.vcf", "-C", "100", "-S", "50")
 haplotypes ok: 38, failing: 0, overlapping across records: 0
 
 ```
