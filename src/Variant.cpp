@@ -14,6 +14,7 @@
 #include <SmithWatermanGotoh.h>
 #include "ssw_cpp.hpp"
 #include <regex>
+#include <string_view>
 
 #include "join.h"
 
@@ -95,6 +96,24 @@ bool allATGCN(const string& s, bool allowLowerCase){
   Main VCF record parser
 */
 
+namespace {
+
+template <typename Visit>
+void eachField(string_view text, char delimiter, Visit visit) {
+    size_t start = 0;
+    while (start <= text.size()) {
+        const size_t end = min(text.find(delimiter, start), text.size());
+        visit(text.substr(start, end - start));
+        start = end + 1;
+    }
+}
+
+void appendFields(string_view text, char delimiter, vector<string>& fields) {
+    eachField(text, delimiter, [&](string_view field) { fields.emplace_back(field); });
+}
+
+}
+
 void Variant::parse(string& line, bool parseSamples) {
     // clean up potentially variable data structures because the record may get reused(!)
     infoOrderedKeys.clear();
@@ -105,25 +124,25 @@ void Variant::parse(string& line, bool parseSamples) {
     alleles.clear();
 
     // #CHROM  POS     ID      REF     ALT     QUAL    FILTER  INFO    FORMAT [SAMPLE1 .. SAMPLEN]
-    vector<string> fields = split(line, '\t');
+    vector<string_view> fields;
+    fields.reserve(9 + sampleNames.size());
+    eachField(line, '\t', [&](string_view field) { fields.push_back(field); });
     if (fields.size() < 7) {
         cerr << "broken VCF record (less than 7 fields)" << endl
              << "Input line: " << line << endl;
         exit(1);
     }
 
-    sequenceName = fields.at(0);
-    char* end; // dummy variable for strtoll
-    position = strtoll(fields.at(1).c_str(), &end, 10);
-    id = fields.at(2);
-    ref = fields.at(3);
-    alt = split(fields.at(4), ","); // a comma-separated list of alternate alleles
+    sequenceName = fields[0];
+    position = strtoll(string(fields[1]).c_str(), nullptr, 10);
+    id = fields[2];
+    ref = fields[3];
+    appendFields(fields[4], ',', alt);
 
-    // make a list of all (ref + alts) alleles, allele[0] = ref, alleles[1:] = alts
-    // add the ref allele ([0]), resize for the alt alleles, and then add the alt alleles
+    // alleles[0] = ref, alleles[1:] = alts
+    alleles.reserve(alt.size() + 1);
     alleles.push_back(ref);
-    alleles.resize(alt.size()+1);
-    std::copy(alt.begin(), alt.end(), alleles.begin()+1);
+    alleles.insert(alleles.end(), alt.begin(), alt.end());
 
     // set up reverse lookup of allele index
     altAlleleIndexes.clear();
@@ -133,69 +152,63 @@ void Variant::parse(string& line, bool parseSamples) {
         altAlleleIndexes[*a] = n;
     }
 
-    convert(fields.at(5), quality);
-    filter = fields.at(6);
-    // Process the INFO fields
+    convert(string(fields[5]), quality);
+    filter = fields[6];
     if (fields.size() > 7) {
-        vector<string> infofields = split(fields.at(7), ';');
-        for (const auto& field: infofields) {
-            if (field == ".") {
-                continue;
+        eachField(fields[7], ';', [&](string_view field) {
+            if (field != ".") {
+                const size_t equals = field.find('=');
+                const string key(field.substr(0, equals));
+                if (equals == string_view::npos) {
+                    infoFlags[key] = true;
+                    infoOrderedKeys.push_back(key);
+                } else if (field.find('=', equals + 1) == string_view::npos) {
+                    appendFields(field.substr(equals + 1), ',', info[key]);
+                    infoOrderedKeys.push_back(key);
+                }
+                // malformed fields with double '=' are silently skipped
             }
-            vector<string> kv = split(field, '='); // note that field gets split in place
-            const auto& key = kv.at(0);
-            if (kv.size() == 2) {
-                split(kv.at(1), ',', info[key]); // value gets split in place
-                infoOrderedKeys.push_back(key);
-            } else if (kv.size() == 1) {
-                infoFlags[key] = true;
-                infoOrderedKeys.push_back(key);
-            }
-            // malformed fields with double '=' are silently skipped
-        }
+        });
     }
     // check if we have samples specified
     // and that we are supposed to parse them
     if (parseSamples && fields.size() > 8) {
-        format = split(fields.at(8), ':');
+        appendFields(fields[8], ':', format);
         // if the format changed, we have to rebuild the samples
-        if (fields.at(8) != lastFormat) {
+        if (fields[8] != lastFormat) {
             samples.clear();
-            lastFormat = fields.at(8);
+            lastFormat = fields[8];
         }
-        vector<string>::iterator sampleName = sampleNames.begin();
-        vector<string>::iterator sample = fields.begin() + 9;
-        for (; sample != fields.end() && sampleName != sampleNames.end();
-                ++sample, ++sampleName) {
-			string& name = *sampleName;
-
-			vector<string> samplefields = split(*sample, ':');
-        	vector<string>::iterator i = samplefields.begin();
-
-        	for (const auto& f : format) {
-        		if(i != samplefields.end()){
-        			samples[name][f] = split(*i, ',');
-        			++i;
-        		}
-        		else{
-        			std::vector<string> missing;
-        			missing.push_back(".");
-        			samples[name][f] = missing;
-        		}
-        	}
+        const size_t sampleFields = fields.size() - 9;
+        const size_t paired = min(sampleFields, sampleNames.size());
+        for (size_t s = 0; s < paired; ++s) {
+            auto& sample = samples[sampleNames[s]];
+            const string_view text = fields[9 + s];
+            size_t start = 0;
+            for (const auto& f : format) {
+                auto& values = sample[f];
+                values.clear();
+                if (start <= text.size()) {
+                    const size_t end = min(text.find(':', start), text.size());
+                    appendFields(text.substr(start, end - start), ',', values);
+                    start = end + 1;
+                } else {
+                    values.push_back(".");
                 }
+            }
+        }
 
-        if (sampleName != sampleNames.end()) {
+        if (paired < sampleNames.size()) {
             cerr << "error: more sample names in header than sample fields" << endl;
             cerr << "samples: " << join(sampleNames, " ") << endl;
             cerr << "line: " << line << endl;
             exit(1);
         }
-        if (sample != fields.end()) {
+        if (paired < sampleFields) {
             cerr << "error: more sample fields than samples listed in header" << endl;
             cerr << "samples: " << join(sampleNames, " ") << endl;
             cerr << "line: " << line << endl;
-            cerr << *sample << endl;
+            cerr << fields[9 + paired] << endl;
             exit(1);
         }
     } else if (!parseSamples) {
