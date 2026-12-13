@@ -68,7 +68,7 @@ Current command line options:
 
 ```
 
->>> head("vcfwave -h",34)
+>>> head("vcfwave -h",42)
 >
 usage: vcfwave [options] [file]
 >
@@ -93,6 +93,14 @@ options:
                             is preserved. Peak memory grows ~0.7GB per concurrent big site.
     -w, --wfa-threads M     Legacy: M cores inside each WFA alignment, one record at a time
                             (default 1). Mutually exclusive with -t.
+    -C, --chain-length LEN  In records with an allele of LEN bp or more, align each ALT to the
+                            most similar allele already aligned and carry that alignment over
+                            to REF, instead of aligning every ALT to REF (default: off).
+    -S, --max-score N       Stop an alignment to REF once its score is N above the cost of
+                            one gap spanning the length difference, then align the allele
+                            piecewise between k-mers it shares uniquely with REF. A piece
+                            that still passes the limit becomes one replacement. Output stays
+                            lossless (default: no limit).
     --keep-nested           Also decompose records nested in another record (LV>0 with a PS
                             parent, as written by vg deconstruct -a). By default they are
                             dropped when their parent is written, decomposed or as is

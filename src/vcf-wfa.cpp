@@ -16,8 +16,12 @@
 #include "join.h"
 #include "rkmh.hpp"
 
+#include <chrono>
+#include <climits>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
+#include <unordered_map>
 
 
 namespace vcflib {
@@ -36,6 +40,322 @@ Aligner newAligner(wavefront_aligner_attr_t attributes, int threads) {
     wavefront_aligner_set_heuristic_none(aligner.get());
     wavefront_aligner_set_alignment_end_to_end(aligner.get());
     return aligner;
+}
+
+
+struct BoundedAlignment {
+    bool finished = false;
+    string cigar;
+    int score = 0;
+};
+
+void reportTiming(const char* what, long position, size_t refLength, size_t altLength,
+                  std::chrono::steady_clock::time_point start, int score) {
+    if (getenv("VCFWAVE_TIMING")) {
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        #pragma omp critical
+        cerr << "TIMING\t" << what << "\t" << position << "\t" << refLength << "\t" << altLength
+             << "\t" << seconds << "\t" << score << endl;
+    }
+}
+
+// End-to-end alignment that stops once the score passes maxScore (0 = no limit).
+BoundedAlignment boundedAlign(const wavefront_aligner_attr_t& attributes, int threads, int maxScore,
+                              const char* pattern, size_t patternLength,
+                              const char* text, size_t textLength) {
+    BoundedAlignment result;
+    if (patternLength == 0 || textLength == 0) {
+        result.finished = true;
+        result.cigar = string(patternLength, 'D') + string(textLength, 'I');
+    } else {
+        auto wfp = attributes;
+        wfp.memory_mode = max(patternLength, textLength) > 1000 ? wavefront_memory_ultralow : wavefront_memory_high;
+        const auto owned = newAligner(wfp, threads);
+        const auto aligner = owned.get();
+        wavefront_aligner_set_max_alignment_steps(aligner, maxScore > 0 ? maxScore : INT_MAX);
+        const int status = wavefront_align(aligner, pattern, patternLength, text, textLength);
+        if (status == WF_STATUS_ALG_COMPLETED) {
+            result.finished = true;
+            result.score = -aligner->cigar->score;
+            result.cigar = string(aligner->cigar->operations + aligner->cigar->begin_offset,
+                                  aligner->cigar->end_offset - aligner->cigar->begin_offset);
+        }
+    }
+    return result;
+}
+
+// Score limit for aligning two sequences: the cost of one gap covering their
+// length difference, plus the allowance for everything else (0 = no limit).
+int scoreLimit(const wavefront_aligner_attr_t& attributes, size_t firstLength, size_t secondLength, int allowance) {
+    const auto& p = attributes.affine2p_penalties;
+    // WFA2 rescales penalties when the match score is negative (Eizenga's formula)
+    const long scale = p.match < 0 ? 2 : 1;
+    const long match = min(p.match, 0);
+    const long difference = firstLength > secondLength ? firstLength - secondLength : secondLength - firstLength;
+    const long gap = difference == 0 ? 0 : min(scale * p.gap_opening1 + difference * (scale * p.gap_extension1 - match),
+                                               scale * p.gap_opening2 + difference * (scale * p.gap_extension2 - match));
+    return allowance > 0 ? static_cast<int>(min<long>(gap + scale * allowance, INT_MAX - 1)) : 0;
+}
+
+unordered_map<uint64_t, size_t> positionsOfUniqueKmers(const string& sequence, int k) {
+    const uint64_t mask = (1ULL << (2 * k)) - 1;
+    unordered_map<uint64_t, size_t> positions;
+    unordered_map<uint64_t, bool> repeated;
+    uint64_t kmer = 0;
+    int valid = 0;
+    for (size_t i = 0; i < sequence.size(); ++i) {
+        const char c = sequence[i];
+        const int code = c == 'A' || c == 'a' ? 0 : c == 'C' || c == 'c' ? 1
+            : c == 'G' || c == 'g' ? 2 : c == 'T' || c == 't' ? 3 : -1;
+        valid = code < 0 ? 0 : valid + 1;
+        kmer = ((kmer << 2) | (code < 0 ? 0 : code)) & mask;
+        if (valid >= k) {
+            const auto [it, inserted] = positions.emplace(kmer, i + 1 - k);
+            if (!inserted) repeated[kmer] = true;
+        }
+    }
+    for (const auto& [kmer, _] : repeated) positions.erase(kmer);
+    return positions;
+}
+
+vector<pair<size_t, size_t> > colinearAnchors(const string& ref, const string& alt) {
+    const int k = 23;
+    vector<pair<size_t, size_t> > anchors;
+    if (ref.size() >= static_cast<size_t>(k) && alt.size() >= static_cast<size_t>(k)) {
+        const auto inRef = positionsOfUniqueKmers(ref, k);
+        for (const auto& [kmer, altPos] : positionsOfUniqueKmers(alt, k)) {
+            const auto found = inRef.find(kmer);
+            if (found != inRef.end()) anchors.emplace_back(found->second, altPos);
+        }
+        sort(anchors.begin(), anchors.end());
+    }
+    vector<size_t> tails;
+    vector<long> previous(anchors.size(), -1);
+    for (size_t i = 0; i < anchors.size(); ++i) {
+        const auto slot = lower_bound(tails.begin(), tails.end(), anchors[i].second,
+                                      [&](size_t a, size_t value) { return anchors[a].second < value; });
+        if (slot != tails.begin()) previous[i] = *(slot - 1);
+        if (slot == tails.end()) tails.push_back(i);
+        else *slot = i;
+    }
+    vector<pair<size_t, size_t> > chain;
+    for (long i = tails.empty() ? -1 : tails.back(); i >= 0; i = previous[i]) chain.push_back(anchors[i]);
+    reverse(chain.begin(), chain.end());
+    return chain;
+}
+
+string anchoredCigar(const string& ref, const string& alt,
+                     const wavefront_aligner_attr_t& attributes, int threads, int allowance) {
+    string cigar;
+    size_t refpos = 0;
+    size_t altpos = 0;
+    const auto alignStretch = [&](size_t refEnd, size_t altEnd) {
+        const size_t deleted = refEnd - refpos;
+        const size_t inserted = altEnd - altpos;
+        const auto stretch = boundedAlign(attributes, threads, scoreLimit(attributes, deleted, inserted, allowance),
+                                          ref.c_str() + refpos, deleted, alt.c_str() + altpos, inserted);
+        cigar += stretch.finished ? stretch.cigar : string(deleted, 'D') + string(inserted, 'I');
+    };
+    for (const auto& [anchorRef, anchorAlt] : colinearAnchors(ref, alt)) {
+        if (anchorRef >= refpos && anchorAlt >= altpos) {
+            alignStretch(anchorRef, anchorAlt);
+            cigar += ref[anchorRef] == alt[anchorAlt] ? 'M' : 'X';
+            refpos = anchorRef + 1;
+            altpos = anchorAlt + 1;
+        }
+    }
+    alignStretch(ref.size(), alt.size());
+    return cigar;
+}
+
+string limitedCigar(const string& ref, const string& alt,
+                    const wavefront_aligner_attr_t& attributes, int threads, int allowance,
+                    const char* what, long position) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto direct = boundedAlign(attributes, threads, scoreLimit(attributes, ref.size(), alt.size(), allowance),
+                                     ref.c_str(), ref.size(), alt.c_str(), alt.size());
+    reportTiming(what, position, ref.size(), alt.size(), start, direct.finished ? direct.score : -1);
+    return direct.finished ? direct.cigar : anchoredCigar(ref, alt, attributes, threads, allowance);
+}
+
+// Sorted sample of the k-mer hashes of a sequence, for a cheap similarity estimate.
+vector<uint64_t> sampledKmers(const string& sequence) {
+    const int k = 15;
+    const uint64_t mask = (1ULL << (2 * k)) - 1;
+    vector<uint64_t> sample;
+    uint64_t kmer = 0;
+    int valid = 0;
+    for (const char c : sequence) {
+        const int code = c == 'A' || c == 'a' ? 0 : c == 'C' || c == 'c' ? 1
+            : c == 'G' || c == 'g' ? 2 : c == 'T' || c == 't' ? 3 : -1;
+        valid = code < 0 ? 0 : valid + 1;
+        kmer = ((kmer << 2) | (code < 0 ? 0 : code)) & mask;
+        if (valid >= k) {
+            uint64_t h = kmer * 0x9E3779B97F4A7C15ULL;
+            h ^= h >> 29;
+            if ((h & 15) == 0) sample.push_back(h);
+        }
+    }
+    sort(sample.begin(), sample.end());
+    sample.erase(unique(sample.begin(), sample.end()), sample.end());
+    return sample;
+}
+
+double sharedFraction(const vector<uint64_t>& a, const vector<uint64_t>& b) {
+    size_t shared = 0;
+    size_t i = 0;
+    size_t j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (a[i] < b[j]) ++i;
+        else if (b[j] < a[i]) ++j;
+        else { ++shared; ++i; ++j; }
+    }
+    const size_t larger = max(a.size(), b.size());
+    return larger ? static_cast<double>(shared) / larger : 0;
+}
+
+// Carries an alignment of a child allele to its parent allele over to REF.
+// Both CIGARs are unpacked; D consumes the first sequence, I the second.
+string composedCigar(const string& refToParent, const string& parentToChild,
+                     const string& ref, const string& child) {
+    string composed;
+    composed.reserve(max(refToParent.size(), parentToChild.size()));
+    size_t i = 0;
+    size_t j = 0;
+    size_t refpos = 0;
+    size_t childpos = 0;
+    while (i < refToParent.size() || j < parentToChild.size()) {
+        if (j < parentToChild.size() && parentToChild[j] == 'I') {
+            composed += 'I';
+            ++childpos;
+            ++j;
+        } else if (i < refToParent.size() && refToParent[i] == 'D') {
+            composed += 'D';
+            ++refpos;
+            ++i;
+        } else {
+            const bool hasRef = refToParent[i] != 'I';
+            const bool hasChild = parentToChild[j] != 'D';
+            if (hasRef && hasChild) {
+                composed += ref[refpos] == child[childpos] ? 'M' : 'X';
+                ++refpos;
+                ++childpos;
+            } else if (hasRef) {
+                composed += 'D';
+                ++refpos;
+            } else if (hasChild) {
+                composed += 'I';
+                ++childpos;
+            }
+            ++i;
+            ++j;
+        }
+    }
+    return composed;
+}
+
+// A composed alignment can pair a deleted stretch of REF with an inserted
+// stretch of the allele that are in fact alike. Each such stretch of gaps is
+// aligned again on its own.
+string realignedGapBlocks(const string& cigar, const string& ref, const string& alt,
+                          const wavefront_aligner_attr_t& attributes, int threads, int maxScore,
+                          long position) {
+    const size_t minSide = 8;
+    const size_t sketchFrom = 2000;
+    const double minShared = 0.2;
+    string refined;
+    refined.reserve(cigar.size());
+    size_t refpos = 0;
+    size_t altpos = 0;
+    size_t i = 0;
+    while (i < cigar.size()) {
+        if (cigar[i] == 'I' || cigar[i] == 'D') {
+            size_t end = i;
+            size_t deleted = 0;
+            size_t inserted = 0;
+            while (end < cigar.size() && (cigar[end] == 'I' || cigar[end] == 'D')) {
+                if (cigar[end] == 'D') ++deleted; else ++inserted;
+                ++end;
+            }
+            const bool whole = deleted == ref.size() && inserted == alt.size();
+            const bool alike = deleted >= minSide && inserted >= minSide && !whole
+                && (max(deleted, inserted) < sketchFrom
+                    || sharedFraction(sampledKmers(ref.substr(refpos, deleted)),
+                                      sampledKmers(alt.substr(altpos, inserted))) >= minShared);
+            if (alike) {
+                refined += limitedCigar(ref.substr(refpos, deleted), alt.substr(altpos, inserted),
+                                        attributes, threads, maxScore, "block", position);
+            } else {
+                refined.append(deleted, 'D');
+                refined.append(inserted, 'I');
+            }
+            refpos += deleted;
+            altpos += inserted;
+            i = end;
+        } else {
+            refined += cigar[i];
+            ++refpos;
+            ++altpos;
+            ++i;
+        }
+    }
+    return refined;
+}
+
+// Aligns every allele to REF, taking a shortcut through an allele that is
+// already aligned when the two are alike: allele-to-allele alignments are
+// cheap, and alignments of long alleles to REF are not.
+vector<string> chainedCigars(const string& ref, const vector<string>& alts, const vector<bool>& skip,
+                             const wavefront_aligner_attr_t& attributes, int threads,
+                             const WfaChainOptions& options, long position) {
+    vector<string> cigars(alts.size());
+    vector<size_t> order;
+    for (size_t a = 0; a < alts.size(); ++a) {
+        if (!skip[a]) order.push_back(a);
+    }
+    const auto distanceFromRef = [&](size_t a) {
+        return alts[a].size() > ref.size() ? alts[a].size() - ref.size() : ref.size() - alts[a].size();
+    };
+    stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return distanceFromRef(a) < distanceFromRef(b); });
+    const auto refSketch = sampledKmers(ref);
+    vector<vector<uint64_t> > sketches(alts.size());
+    vector<size_t> aligned;
+    for (const size_t a : order) {
+        const auto& alt = alts[a];
+        sketches[a] = sampledKmers(alt);
+        // rough count of bases that differ: the length difference plus the unshared part
+        const auto expectedDifference = [&](const string& other, const vector<uint64_t>& otherSketch) {
+            const size_t lengthDifference = other.size() > alt.size() ? other.size() - alt.size() : alt.size() - other.size();
+            return lengthDifference + (1 - sharedFraction(sketches[a], otherSketch)) * min(other.size(), alt.size());
+        };
+        double best = expectedDifference(ref, refSketch);
+        long parent = -1;
+        for (const size_t other : aligned) {
+            const double difference = expectedDifference(alts[other], sketches[other]);
+            if (difference < best) {
+                best = difference;
+                parent = other;
+            }
+        }
+        bool done = false;
+        if (parent >= 0) {
+            const auto& via = alts[parent];
+            const int limit = scoreLimit(attributes, via.size(), alt.size(), 400 + min(via.size(), alt.size()) / 8);
+            const auto start = std::chrono::steady_clock::now();
+            const auto hop = boundedAlign(attributes, threads, limit, via.c_str(), via.size(), alt.c_str(), alt.size());
+            reportTiming(hop.finished ? "hop" : "hopfail", position, via.size(), alt.size(), start, hop.score);
+            if (hop.finished) {
+                cigars[a] = realignedGapBlocks(composedCigar(cigars[parent], hop.cigar, ref, alt),
+                                               ref, alt, attributes, threads, options.maxScore, position);
+                done = true;
+            }
+        }
+        if (!done) {
+            cigars[a] = limitedCigar(ref, alt, attributes, threads, options.maxScore, "direct", position);
+        }
+        aligned.push_back(a);
+    }
+    return cigars;
 }
 
 }
@@ -60,7 +380,8 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
     int invKmerLen,
     int invMinLen,
     int threads,
-    bool debug) {
+    bool debug,
+    const WfaChainOptions* chainOptions) {
 
     // return type is a hash of allele containing a list of variants and a
     // boolean value signifying an inversion of the variant
@@ -105,46 +426,41 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
     }
     */
 
-// #pragma omp parallel for
-    vector<string> distinct_alts;
-    for (const auto& a: alt) {
-        if (find(distinct_alts.begin(), distinct_alts.end(), a) == distinct_alts.end()) {
-            distinct_alts.push_back(a);
-        }
-    }
-    for (const auto& alternate: distinct_alts) { // a repeated ALT string is aligned once
-        //for (uint64_t idx = 0; idx < alt.size(); ++idx) {
-        //auto& a = alt[idx];
-        // unsigned int referencePos;
-        pair<vector<VariantAllele>, bool>& _v = variantAlleles[alternate];
-        bool is_inv = false;
-        // get the alt/ref mapping in inversion space
+    const auto looksInverted = [&](const string& alternate) {
+        bool inverted = false;
         if (invKmerLen && alternate.size() >= invKmerLen
             && alternate.size() >= invMinLen
             && ref.size() >= invKmerLen
             && ref.size() >= invMinLen
             && max(ref.size(), alternate.size()) > invMinLen) {
-            // check if it's more likely for us to align as an inversion
             auto alt_sketch = rkmh::hash_sequence(
                 alternate.c_str(), alternate.size(), invKmerLen, alternate.size()-invKmerLen+1);
-            if (rkmh::compare(alt_sketch, ref_sketch_fwd, invKmerLen)
-                > rkmh::compare(alt_sketch, ref_sketch_rev, invKmerLen)) {
-                is_inv = true;
-                /* DISABLED
-                // flip the alt
-                string alternate_rev = reverse_complement(alternate);
-                // cout << "alt: " << alternate_rev << endl;
-                alternate = alternate_rev;
-                */
-            }
-            variantAlleles[alternate]; // create slot
-            variantAlleles[alternate].second = is_inv;
-            /*
-            cerr << "comparing "
-                 << " vs ref fwd " << rkmh::compare(alt_sketch, ref_sketch_fwd, invKmerLen)
-                 << " vs rev " << rkmh::compare(alt_sketch, ref_sketch_rev, invKmerLen) << endl;
-            */
+            inverted = rkmh::compare(alt_sketch, ref_sketch_fwd, invKmerLen)
+                > rkmh::compare(alt_sketch, ref_sketch_rev, invKmerLen);
         }
+        return inverted;
+    };
+    size_t longestAllele = ref.size();
+    for (const auto& alternate: alt) longestAllele = max(longestAllele, alternate.size());
+    const bool chained = chainOptions && chainOptions->minLength && alt.size() > 1
+        && longestAllele >= chainOptions->minLength;
+    vector<bool> inverted;
+    for (const auto& alternate: alt) inverted.push_back(looksInverted(alternate));
+    vector<string> chainCigars;
+    if (chained) {
+        chainCigars = chainedCigars(ref, alt, inverted, *wfaParams, threads, *chainOptions, position);
+    }
+
+// #pragma omp parallel for
+    for (size_t altIndex = 0; altIndex < alt.size(); ++altIndex) { // a repeated ALT string is aligned once
+        const auto& alternate = alt[altIndex];
+        if (find(alt.begin(), alt.begin() + altIndex, alternate) != alt.begin() + altIndex) continue;
+        //for (uint64_t idx = 0; idx < alt.size(); ++idx) {
+        //auto& a = alt[idx];
+        // unsigned int referencePos;
+        pair<vector<VariantAllele>, bool>& _v = variantAlleles[alternate];
+        const bool is_inv = inverted[altIndex];
+        _v.second = is_inv;
 
         if (is_inv) {
             // Do not realign and just annotate that there is an inversion
@@ -164,30 +480,12 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
             aligner.alignEnd2End(reference_M.c_str(), reference_M.size(), alternateQuery_M.c_str(), alternateQuery_M.size());
             cigar = aligner.getAlignmentCigar();
             */
-            auto wfp = *wfaParams;
-            size_t max_len = max(reference_M.size(), alternateQuery_M.size());
-            if (max_len > 1000) {
-                wfp.memory_mode = wavefront_memory_ultralow;
+            if (chained) {
+                cigar = chainCigars[altIndex];
             } else {
-                wfp.memory_mode = wavefront_memory_high;
+                cigar = limitedCigar(reference_M, alternateQuery_M, *wfaParams, threads,
+                                     chainOptions ? chainOptions->maxScore : 0, "plain", position);
             }
-            const auto aligner = newAligner(wfp, threads);
-            const auto wf_aligner = aligner.get();
-            wavefront_align(wf_aligner,
-                            reference_M.c_str(), reference_M.size(),
-                            alternateQuery_M.c_str(), alternateQuery_M.size());
-            //cerr << "WFA_input\t" << ">
-            /*
-            cigar_print_pretty(stderr,
-            reference_M.c_str(), reference_M.size(),
-            alternateQuery_M.c_str(), alternateQuery_M.size(),
-            &wf_aligner->cigar,wf_aligner->mm_allocator);
-            */
-            // Fetch CIGAR
-            char* buffer = wf_aligner->cigar->operations + wf_aligner->cigar->begin_offset;
-            int buf_len = wf_aligner->cigar->end_offset - wf_aligner->cigar->begin_offset;
-            // Create string and return
-            cigar = std::string(buffer,buf_len);
             if (cigar == "") {
                 if (debug) {
                     cerr << "ERROR: stopped WF because there is no CIGAR!" << endl;
