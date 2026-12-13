@@ -158,9 +158,14 @@ public:
     }
 
     VariantCallFile(void) :
+        file(nullptr),
+        tabixFile(nullptr),
         usingTabix(false),
         parseSamples(true),
+        _done(false),
+        firstRecord(false),
         justSetRegion(false),
+        usingFile(false),
         parsedHeader(false)
     { }
 
