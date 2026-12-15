@@ -272,6 +272,58 @@ haplotypes ok: 38, failing: 0, overlapping across records: 0
 
 ```
 
+A record with a 12 kb REF and two ALTs, the second a few edits away from
+the first, takes the default bounded path: the second ALT is aligned to
+the first and that alignment is carried over to REF ("hop" below). Every
+haplotype still round-trips, and here the records equal those of exact
+alignment:
+
+```
+
+>>> from vcfwave_roundtrip import write_long_alt_vcf
+>>> write_long_alt_vcf("tmp/vcfwave-long-alt.vcf")
+>>> sh("VCFWAVE_TIMING=1 vcfwave --quiet tmp/vcfwave-long-alt.vcf 2>&1 >/dev/null | cut -f2 | sort | uniq -c")
+      1 direct
+      1 hop
+>>> roundtrip("tmp/vcfwave-long-alt.vcf")
+haplotypes ok: 6, failing: 0, overlapping across records: 0
+>>> sh("cmp <(vcfwave --quiet tmp/vcfwave-long-alt.vcf) <(vcfwave --quiet -C 0 -S 0 tmp/vcfwave-long-alt.vcf) && echo same as exact")
+same as exact
+
+```
+
+## INFO/AT
+
+INFO/AT holds the graph paths of REF and the source ALT. It is copied
+onto the records that come from a single ALT; record `_2`, a deletion
+produced by several ALTs, gets none. `--drop-at` leaves it out of every
+decomposed record:
+
+```
+
+>>> sh("vcfwave --quiet ../samples/10158243.vcf | grep -v '^#' | cut -f3,8 | sed 's/\t.*;AT=/\tAT=/; s/;.*//'")
+>3655>3662_1	AT=>3655>3656>3657>3658>3659>3660>3662,>3655>3656>3657>3660>3662
+>3655>3662_2	AC=65
+>3655>3662_3	AT=>3655>3656>3657>3658>3659>3660>3662,>3655>3660>3662
+>3655>3662_4	AT=>3655>3656>3657>3658>3659>3660>3662,>3655>3656>3657>3658>3660>3662
+>3655>3662_5	AT=>3655>3656>3657>3658>3659>3660>3662,>3655>3656>3661>3662
+>>> sh("vcfwave --quiet --drop-at ../samples/10158243.vcf | grep -v '^#' | cut -f8 | grep -c '\\(^\\|;\\)AT='")
+0
+
+```
+
+## Threads
+
+Records are decomposed in parallel with `-t`, and the output is the same
+byte for byte as with one thread:
+
+```
+
+>>> sh("for f in ../samples/10158243.vcf ../samples/grch38#chr8_36353854-36453166.vcf ../samples/grch38#chr4_10083863-10181258.vcf ../samples/vcfwave-edge-cases.vcf tmp/vcfwave-long-alt.vcf; do cmp <(vcfwave --quiet -t 1 $f) <(vcfwave --quiet -t 4 $f) || echo DIFFERENT $f; done; echo checked")
+checked
+
+```
+
 # LICENSE
 
 Copyright 2022-2025 (C) Erik Garrison, Pjotr Prins and vcflib contributors. MIT licensed.

@@ -6,6 +6,8 @@ record (tied by ID and INFO/ORIGIN) that carry a non-reference allele on the
 same haplotype. Output records of different input records must not overlap
 on any haplotype.
 """
+import os
+import random
 import re
 from collections import Counter, defaultdict
 from subprocess import PIPE, run
@@ -89,3 +91,32 @@ def roundtrip(path, *options):
     assert samples == out_samples, "sample columns differ"
     r = check(inputs, outputs, "--keep-nested" in options)
     print(f"haplotypes ok: {r['ok']}, failing: {r['failing']}, overlapping across records: {r['overlapping']}")
+
+
+def write_long_alt_vcf(path, length=12000, seed=7):
+    """Write one record with a REF of `length` random bases and two ALTs.
+    ALT 1 differs from REF by a few small edits and ALT 2 by two more on top
+    of ALT 1. ALT 1 is closer to REF in length, so with the default -C it is
+    aligned to REF first, and ALT 2 is aligned to ALT 1."""
+    rng = random.Random(seed)
+    ref = "".join(rng.choice("ACGT") for _ in range(length))
+
+    def edited(seq, edits):
+        for pos, deleted, inserted in sorted(edits, reverse=True):
+            seq = seq[:pos] + inserted + seq[pos + deleted:]
+        return seq
+
+    def other(base):
+        return "C" if base == "A" else "A"
+
+    alt1 = edited(ref, [(1000, 1, other(ref[1000])), (4000, 5, ""), (8000, 0, "GATTACA")])
+    alt2 = edited(alt1, [(2000, 1, other(alt1[2000])), (10000, 0, "TT")])
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as f:
+        f.write("##fileformat=VCFv4.2\n")
+        f.write("##contig=<ID=chr1,length=100000>\n")
+        f.write('##INFO=<ID=AC,Number=A,Type=Integer,Description="Allele count">\n')
+        f.write('##INFO=<ID=AN,Number=1,Type=Integer,Description="Total number of alleles">\n')
+        f.write('##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">\n')
+        f.write("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\ts1\ts2\ts3\n")
+        f.write(f"chr1\t1001\tlong\t{ref}\t{alt1},{alt2}\t60\t.\tAC=3,2;AN=6\tGT\t0|1\t1|2\t2|1\n")
