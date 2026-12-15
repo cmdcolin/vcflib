@@ -14,6 +14,8 @@ and
 * Zig is now optional and disabled by default: NO_ZIG=ON means vcfcreatemulti falls back to its legacy C++ implementation; build the zig code with -DNO_ZIG=OFF (or -DZIG=ON)
 * Added guix-container-manifest.scm that allows building Singularity and Docker containers(!)
 * vcfwave fixes wrong genotypes and overlapping output records (every haplotype now round-trips, checked by a new doctest), and changes its output: nested records (LV>0 with a PS parent, as written by vg deconstruct -a) are dropped when their parent is written, unless --keep-nested is given; identical alleles from different ALTs are written once and records come out in position order, so the `<ID>_<n>` IDs of decomposed records are numbered differently; an allele produced by several ALTs is written without INFO/AT, as it has no single graph path; indels in repeats are left-aligned within the record; the INV header is now Type=String (was Flag), matching the INV=YES that is written
+* vcfwave aligns alleles of 10 kb or more approximately by default, so records with many long ALTs finish in minutes rather than hours: an ALT can be aligned through a similar ALT (-C, default 10000) and an alignment past a score limit is finished piecewise (-S, default 20000). The output stays lossless but can depend on ALT order; -C 0 -S 0 gives exact alignment, which can be very slow
+* vcfwave --drop-at leaves INFO/AT, the graph paths of the whole source allele, out of decomposed records; it is kept by default
 
 ## ChangeLog v1.0.15 (20260319)
 
