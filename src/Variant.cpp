@@ -163,11 +163,10 @@ void Variant::parse(string& line, bool parseSamples) {
                 if (equals == string_view::npos) {
                     infoFlags[key] = true;
                     infoOrderedKeys.push_back(key);
-                } else if (field.find('=', equals + 1) == string_view::npos) {
+                } else {
                     appendFields(field.substr(equals + 1), ',', info[key]);
                     infoOrderedKeys.push_back(key);
                 }
-                // malformed fields with double '=' are silently skipped
             }
         });
     }
