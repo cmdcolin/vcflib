@@ -152,6 +152,7 @@ void Variant::parse(string& line, bool parseSamples) {
         altAlleleIndexes[*a] = n;
     }
 
+    quality = 0;
     convert(string(fields[5]), quality);
     filter = fields[6];
     if (fields.size() > 7) {
