@@ -105,8 +105,7 @@ pair<bool, string> firstInfoValue(string_view info, string_view key) {
         const size_t end = min(info.find(';', start), info.size());
         const string_view field = info.substr(start, end - start);
         const size_t equals = field.find('=');
-        if (field.substr(0, equals) == key && equals != string_view::npos
-            && field.find('=', equals + 1) == string_view::npos) {
+        if (field.substr(0, equals) == key && equals != string_view::npos) {
             const string_view values = field.substr(equals + 1);
             value = {true, string(values.substr(0, values.find(',')))};
         }
