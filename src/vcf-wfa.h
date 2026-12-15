@@ -20,7 +20,9 @@ struct WfaChainOptions {
     size_t minLength = 0;
     // An alignment to REF is given up once its score passes the cost of one
     // gap covering the length difference by this much, and the allele is
-    // written as one replacement. 0 means no limit.
+    // aligned piecewise between k-mers it shares uniquely with REF; a piece
+    // that still passes the limit is written as one replacement. 0 means no
+    // limit.
     int maxScore = 0;
 };
 

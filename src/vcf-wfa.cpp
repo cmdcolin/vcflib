@@ -558,13 +558,9 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
         chainCigars = chainedCigars(ref, alt, inverted, *wfaParams, threads, *chainOptions, position);
     }
 
-// #pragma omp parallel for
     for (size_t altIndex = 0; altIndex < alt.size(); ++altIndex) { // a repeated ALT string is aligned once
         const auto& alternate = alt[altIndex];
         if (find(alt.begin(), alt.begin() + altIndex, alternate) != alt.begin() + altIndex) continue;
-        //for (uint64_t idx = 0; idx < alt.size(); ++idx) {
-        //auto& a = alt[idx];
-        // unsigned int referencePos;
         pair<vector<VariantAllele>, bool>& _v = variantAlleles[alternate];
         const bool is_inv = inverted[altIndex];
         _v.second = is_inv;
