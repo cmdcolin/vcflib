@@ -344,6 +344,35 @@ checked
 
 ```
 
+With more threads the main thread reads ahead while the oldest record is
+still being decomposed. Input read ahead and output not yet written are
+held to `VCFWAVE_WINDOW_BYTES` (64 MB by default); past that only the
+oldest record is started, so output still moves. A window of one byte,
+which allows almost no read-ahead, gives the same output on a file of
+21,058 records:
+
+```
+
+>>> sh("f=../samples/scaffold612.vcf; vcfwave --quiet -t 1 $f > tmp/vcfwave-scaffold612-t1.vcf; grep -vc '^#' tmp/vcfwave-scaffold612-t1.vcf; for w in 1 65536 67108864; do VCFWAVE_WINDOW_BYTES=$w timeout 600 vcfwave --quiet -t 4 $f | cmp - tmp/vcfwave-scaffold612-t1.vcf || echo DIFFERENT $w; done; echo checked")
+21149
+checked
+
+```
+
+A truncated record stops vcfwave with the parser's message and a non-zero
+exit status, after the records before it are written, with one thread or
+several:
+
+```
+
+>>> sh("head -c -100 '../samples/grch38#chr4_10083863-10181258.vcf' > tmp/vcfwave-truncated.vcf; for t in 1 4; do timeout 120 vcfwave --quiet -t $t tmp/vcfwave-truncated.vcf > tmp/vcfwave-truncated.out 2> tmp/vcfwave-truncated.err; echo exit $? records $(grep -vc '^#' tmp/vcfwave-truncated.out); head -1 tmp/vcfwave-truncated.err; done")
+exit 1 records 1708
+error: more sample names in header than sample fields
+exit 1 records 1708
+error: more sample names in header than sample fields
+
+```
+
 # LICENSE
 
 Copyright 2022-2025 (C) Erik Garrison, Pjotr Prins and vcflib contributors. MIT licensed.
