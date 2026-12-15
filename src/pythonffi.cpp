@@ -6,6 +6,8 @@
 #include "legacy.h"
 #include "vcf-wfa.h"
 
+#include <sstream>
+
 // Pybind11
 #include <pybind11/pybind11.h>
 #include <pybind11/functional.h>
@@ -60,6 +62,12 @@ PYBIND11_MODULE(pyvcflib, m)
       .def_readonly("info", &Variant::info)
       .def_readonly("sampleNames", &Variant::sampleNames)
       .def_readonly("samples", &Variant::samples)
+      .def_readonly("infoFlags", &Variant::infoFlags)
+      .def_readonly("infoOrderedKeys", &Variant::infoOrderedKeys)
+      .def_readonly("quality", &Variant::quality)
+      .def("parse", [](Variant& var, string line, bool parseSamples) { var.parse(line, parseSamples); },
+           "Parse a VCF record line into this record", py::arg("line"), py::arg("parseSamples") = true)
+      .def("__str__", [](Variant& var) { ostringstream out; out << var; return out.str(); })
       // .def("legacy_parsedAlternates", &VariantLegacy::legacy_parsedAlternates)
       ;
 
@@ -71,5 +79,13 @@ PYBIND11_MODULE(pyvcflib, m)
       .def(py::init())
       .def("openFile",&VariantCallFile::openFile,"Open the VCF")
       .def("getNextVariant",&VariantCallFile::getNextVariant,"Iterate VCF records")
+      .def("open", py::overload_cast<const string&>(&VariantCallFile::open), "Open a VCF, or a bgzipped VCF with its index")
+      .def("setRegion", py::overload_cast<const string&>(&VariantCallFile::setRegion), "Read only records in a region of an indexed VCF")
+      .def("getNextLine", [](VariantCallFile& file) -> py::object {
+          string line;
+          if (file.getNextLine(line)) return py::str(line);
+          return py::none();
+      }, "Next record line, unparsed, or None at the end")
+      .def_readwrite("parseSamples", &VariantCallFile::parseSamples)
       ;
 }
