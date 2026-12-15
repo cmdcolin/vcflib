@@ -68,7 +68,7 @@ Current command line options:
 
 ```
 
->>> head("vcfwave -h",64)
+>>> head("vcfwave -h",69)
 >
 usage: vcfwave [options] [file]
 >
@@ -99,7 +99,10 @@ options:
     -K, --inv-kmer K        Length of k-mer to use for inversion detection sketching (default: 17).
     -I, --inv-min LEN       Minimum allele length to consider for inverted alignment (default: 64).
     -t, --threads N         Decompose up to N records in parallel (default 1); output order
-                            is preserved. Peak memory grows with N.
+                            is preserved. Records read ahead and output waiting to be
+                            written are held to 64 MB, which the output of the N records
+                            being decomposed can exceed; the memory a record needs while
+                            it is decomposed is not limited.
     -w, --wfa-threads M     Legacy: M cores inside each WFA alignment, one record at a time
                             (default 1). Mutually exclusive with -t.
     -C, --chain-length LEN  In records with an allele of LEN bp or more, align each ALT to the
@@ -131,6 +134,8 @@ Environment:
     VCFWAVE_TIMING          If set, write one tab-separated TIMING line per alignment to
                             stderr: kind, position, target length (REF, or the ALT a hop
                             aligns to), ALT length, seconds and score (-1 if stopped).
+    VCFWAVE_WINDOW_BYTES    Hold this many bytes instead of 64 MB of input read ahead and
+                            output waiting to be written (see -t).
 >
 Type: transformation
 

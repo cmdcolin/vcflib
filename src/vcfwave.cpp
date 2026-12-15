@@ -201,7 +201,10 @@ options:
     -K, --inv-kmer K        Length of k-mer to use for inversion detection sketching (default: 17).
     -I, --inv-min LEN       Minimum allele length to consider for inverted alignment (default: 64).
     -t, --threads N         Decompose up to N records in parallel (default 1); output order
-                            is preserved. Peak memory grows with N.
+                            is preserved. Records read ahead and output waiting to be
+                            written are held to 64 MB, which the output of the N records
+                            being decomposed can exceed; the memory a record needs while
+                            it is decomposed is not limited.
     -w, --wfa-threads M     Legacy: M cores inside each WFA alignment, one record at a time
                             (default 1). Mutually exclusive with -t.
     -C, --chain-length LEN  In records with an allele of LEN bp or more, align each ALT to the
@@ -233,6 +236,8 @@ Environment:
     VCFWAVE_TIMING          If set, write one tab-separated TIMING line per alignment to
                             stderr: kind, position, target length (REF, or the ALT a hop
                             aligns to), ALT length, seconds and score (-1 if stopped).
+    VCFWAVE_WINDOW_BYTES    Hold this many bytes instead of 64 MB of input read ahead and
+                            output waiting to be written (see -t).
 
 Type: transformation
 )";
@@ -803,9 +808,24 @@ int main(int argc, char** argv) {
     // output keeps input order. The main thread reads records into a window
     // and writes them from its front as they finish; workers decompose the
     // rest of the window meanwhile, so one slow record does not idle the
-    // other threads. The window is bounded by the input bytes it holds.
+    // other threads.
+    //
+    // held_bytes counts the input line of each record in the window until it
+    // is decomposed, then its output until it is written. The main thread
+    // reads a record only while held_bytes is below window_bytes, or when the
+    // window is empty. A worker starts a record only while held_bytes is below
+    // window_bytes, or when the record is the oldest in the window: that one is
+    // always started, so output keeps moving. held_bytes can therefore exceed
+    // window_bytes by one input line plus the output of the records being
+    // decomposed, at most one per thread. Not counted: the records at the
+    // position being read, which enter the window together once the next
+    // position starts, and the memory used during decomposition (the parsed
+    // record and its alignments).
     const size_t nthreads = max(1, thread_count);
-    const size_t window_bytes = 64 << 20;
+    size_t window_bytes = 64 << 20;
+    if (const char* bytes = getenv("VCFWAVE_WINDOW_BYTES")) {
+        window_bytes = max(1L, atol(bytes));
+    }
     const size_t window_records = nthreads * 1024;
 
     // IDs of records on the current contig whose variation is written, either
@@ -878,13 +898,21 @@ int main(int argc, char** argv) {
         }
     };
 
+    // Called with window_mutex held: the job now holds its output, not its input.
+    const auto finish = [&](Job& job) {
+        held_bytes -= job.bytes;
+        job.bytes = job.output.size();
+        held_bytes += job.bytes;
+        job.done = true;
+    };
+
     vector<thread> workers;
     for (size_t i = 0; nthreads > 1 && i < nthreads; ++i) {
         workers.emplace_back([&] {
             WfaVariant record(variantFile);
             unique_lock<mutex> lock(window_mutex);
             while (reading || !pending.empty()) {
-                if (pending.empty()) {
+                if (pending.empty() || (held_bytes >= window_bytes && pending.front() != &window.front())) {
                     work_available.wait(lock);
                 } else {
                     Job& job = *pending.front();
@@ -892,8 +920,10 @@ int main(int argc, char** argv) {
                     lock.unlock();
                     decompose(job, record);
                     lock.lock();
-                    job.done = true;
+                    const bool was_full = held_bytes >= window_bytes;
+                    finish(job);
                     window_changed.notify_one();
+                    if (was_full && held_bytes < window_bytes) work_available.notify_all();
                 }
             }
         });
@@ -931,8 +961,12 @@ int main(int argc, char** argv) {
         if (!window.empty() && window.front().done) {
             const string output = std::move(window.front().output);
             const string error = std::move(window.front().error);
+            const bool was_full = held_bytes >= window_bytes;
             held_bytes -= window.front().bytes;
             window.pop_front();
+            // Workers held back by window_bytes may now start the new oldest
+            // record, or any record if there is room.
+            if (was_full && !pending.empty()) work_available.notify_all();
             lock.unlock();
             if (error.empty()) {
                 cout << output;
@@ -941,7 +975,7 @@ int main(int argc, char** argv) {
                 failed = true;
             }
             lock.lock();
-        } else if (!eof && (window.size() < nthreads || (held_bytes < window_bytes && window.size() < window_records))) {
+        } else if (!eof && (window.empty() || (held_bytes < window_bytes && window.size() < window_records))) {
             lock.unlock();
             string line;
             eof = !variantFile.getNextLine(line);
@@ -972,7 +1006,7 @@ int main(int argc, char** argv) {
                 held_bytes += bytes;
                 if (workers.empty()) {
                     decompose(window.back(), inline_record);
-                    window.back().done = true;
+                    finish(window.back());
                 } else {
                     pending.push_back(&window.back());
                     work_available.notify_one();
