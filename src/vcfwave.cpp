@@ -560,6 +560,12 @@ int main(int argc, char** argv) {
             }
             // A haplotype that carries a deletion or complex replacement has no
             // call for the SNPs and MNPs that overlap the replaced bases.
+            // track_variants is ordered by position, so each deletion only
+            // visits the substitutions that can reach its replaced bases.
+            size_t max_substitution = 0;
+            for (const auto& [_,v]: track_variants) {
+                if (v.type == "snp" || v.type == "mnp") max_substitution = std::max(max_substitution, (size_t) v.size);
+            }
             for (const auto& [_,del]: track_variants) {
                 if (del.type == "del" || del.type == "complex") {
                     const auto& r = del.ref1;
@@ -571,7 +577,10 @@ int main(int argc, char** argv) {
                            && r[r.size() - 1 - suffix] == a[a.size() - 1 - suffix]) ++suffix;
                     const auto del_start = del.pos1 + prefix;
                     const auto del_end = del.pos1 + r.size() - suffix;
-                    for (auto& [__,other]: track_variants) {
+                    const size_t first = del_start > max_substitution ? del_start - max_substitution : 0;
+                    for (auto it = track_variants.lower_bound(make_tuple(first, string(), string(), false));
+                         it != track_variants.end() && it->second.pos1 < del_end; ++it) {
+                        auto& other = it->second;
                         const bool substitution = other.type == "snp" || other.type == "mnp";
                         if (substitution && other.pos1 < del_end && other.pos1 + other.size > del_start) {
                             for (size_t s = 0; s < other.genotypes.size(); ++s) {
