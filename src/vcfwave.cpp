@@ -857,11 +857,13 @@ int main(int argc, char** argv) {
     mutex window_mutex;
     condition_variable work_available, window_changed;
 
-    const auto decompose = [&](Job& job) {
+    // Each thread parses into one record of its own, which keeps the sample
+    // maps allocated from one record to the next.
+    const auto decompose = [&](Job& job, WfaVariant& record) {
         // Exceptions must not escape a thread; the main thread reports them in input order.
         try {
-            WfaVariant record(variantFile);
             record.parse(job.line, variantFile.parseSamples);
+            if (record.format.empty()) record.samples.clear();
             string().swap(job.line);
             ostringstream oss;
             process_record(record, oss);
@@ -874,6 +876,7 @@ int main(int argc, char** argv) {
     vector<thread> workers;
     for (size_t i = 0; nthreads > 1 && i < nthreads; ++i) {
         workers.emplace_back([&] {
+            WfaVariant record(variantFile);
             unique_lock<mutex> lock(window_mutex);
             while (reading || !pending.empty()) {
                 if (pending.empty()) {
@@ -882,7 +885,7 @@ int main(int argc, char** argv) {
                     Job& job = *pending.front();
                     pending.pop_front();
                     lock.unlock();
-                    decompose(job);
+                    decompose(job, record);
                     lock.lock();
                     job.done = true;
                     window_changed.notify_one();
@@ -913,6 +916,7 @@ int main(int argc, char** argv) {
         return kept;
     };
 
+    WfaVariant inline_record(variantFile);
     size_t records_read = 0;
     string broken_line;
     bool broken = false;
@@ -962,7 +966,7 @@ int main(int argc, char** argv) {
                 window.push_back(Job{std::move(kept), bytes});
                 held_bytes += bytes;
                 if (workers.empty()) {
-                    decompose(window.back());
+                    decompose(window.back(), inline_record);
                     window.back().done = true;
                 } else {
                     pending.push_back(&window.back());
