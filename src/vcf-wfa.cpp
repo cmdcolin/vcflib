@@ -20,6 +20,7 @@
 #include <climits>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -53,7 +54,8 @@ void reportTiming(const char* what, long position, size_t refLength, size_t altL
                   std::chrono::steady_clock::time_point start, int score) {
     if (getenv("VCFWAVE_TIMING")) {
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        #pragma omp critical
+        static mutex timingMutex;
+        const lock_guard<mutex> lock(timingMutex);
         cerr << "TIMING\t" << what << "\t" << position << "\t" << refLength << "\t" << altLength
              << "\t" << seconds << "\t" << score << endl;
     }
