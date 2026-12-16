@@ -128,8 +128,8 @@ Note the -k,--keep-info switch is no longer in use and ignored.
 >
 Environment:
     VCFWAVE_TIMING          If set, write one tab-separated TIMING line per alignment to
-                            stderr: kind, position, REF length, ALT length, seconds and
-                            score (-1 when the score limit stopped it).
+                            stderr: kind, position, target length (REF, or the ALT a hop
+                            aligns to), ALT length, seconds and score (-1 if stopped).
 >
 Type: transformation
 

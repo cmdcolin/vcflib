@@ -259,9 +259,11 @@ string composedCigar(const string& refToParent, const string& parentToChild,
     return composed;
 }
 
+long cigarCost(const string& cigar, const affine2p_penalties_t& p);
+
 // A composed alignment can pair a deleted stretch of REF with an inserted
 // stretch of the allele that are in fact alike. Each such stretch of gaps is
-// aligned again on its own.
+// aligned again on its own, and kept if that costs no more.
 string realignedGapBlocks(const string& cigar, const string& ref, const string& alt,
                           const wavefront_aligner_attr_t& attributes, int threads, int maxScore,
                           long position) {
@@ -288,8 +290,11 @@ string realignedGapBlocks(const string& cigar, const string& ref, const string& 
                     || sharedFraction(sampledKmers(ref.substr(refpos, deleted)),
                                       sampledKmers(alt.substr(altpos, inserted))) >= minShared);
             if (alike) {
-                refined += limitedCigar(ref.substr(refpos, deleted), alt.substr(altpos, inserted),
-                                        attributes, threads, maxScore, "block", position);
+                const string gaps = string(deleted, 'D') + string(inserted, 'I');
+                const string again = limitedCigar(ref.substr(refpos, deleted), alt.substr(altpos, inserted),
+                                                  attributes, threads, maxScore, "block", position);
+                refined += cigarCost(again, attributes.affine2p_penalties)
+                        <= cigarCost(gaps, attributes.affine2p_penalties) ? again : gaps;
             } else {
                 refined.append(deleted, 'D');
                 refined.append(inserted, 'I');
@@ -600,7 +605,8 @@ vector<string> chainedCigars(const string& ref, const vector<string>& alts, cons
             const int limit = scoreLimit(attributes, via.size(), alt.size(), 400 + min(via.size(), alt.size()) / 8);
             const auto start = std::chrono::steady_clock::now();
             const auto hop = boundedAlign(attributes, threads, limit, via.c_str(), via.size(), alt.c_str(), alt.size());
-            reportTiming(hop.finished ? "hop" : "hopfail", position, via.size(), alt.size(), start, hop.score);
+            reportTiming(hop.finished ? "hop" : "hopfail", position, via.size(), alt.size(), start,
+                         hop.finished ? hop.score : -1);
             if (hop.finished) {
                 cigars[a] = trimmedEdits(
                     realignedMoves(realignedGapBlocks(composedCigar(cigars[parent], hop.cigar, ref, alt),
