@@ -158,9 +158,14 @@ public:
     }
 
     VariantCallFile(void) :
+        file(nullptr),
+        tabixFile(nullptr),
         usingTabix(false),
         parseSamples(true),
+        _done(false),
+        firstRecord(false),
         justSetRegion(false),
+        usingFile(false),
         parsedHeader(false)
     { }
 
@@ -186,7 +191,11 @@ public:
     bool setRegion(const string& seq, long int start, long int end = 0);
     vector<string> getHeaderLinesFromFile();
 
+    // Reads the next record without parsing it; `line` is left empty.
+    bool getNextLine(string& record);
+
 private:
+    bool advanceLine(bool& heldByRegion);
     bool firstRecord;
     bool justSetRegion;
     bool usingFile;

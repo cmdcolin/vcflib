@@ -1,0 +1,18 @@
+##fileformat=VCFv4.2
+##INFO=<ID=AC,Number=A,Type=Integer,Description="Allele count">
+##INFO=<ID=DP,Number=1,Type=Integer,Description="Depth">
+##INFO=<ID=X,Number=1,Type=String,Description="Annotation">
+##INFO=<ID=E,Number=1,Type=String,Description="Empty value">
+##INFO=<ID=F,Number=0,Type=Flag,Description="Flag F">
+##INFO=<ID=G,Number=0,Type=Flag,Description="Flag G">
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+##FORMAT=<ID=DP,Number=1,Type=Integer,Description="Depth">
+#CHROM	POS	ID	REF	ALT	QUAL	FILTER	INFO	FORMAT	s1	s2
+chr1	100	equals	A	T	50	PASS	AC=1;X=p.=;F;B64=YWJj=	GT:DP	0|1:5	1|1:7
+chr1	200	emptyvalue	A	T	50	PASS	AC=1;E=;F	GT:DP	0|1:5	1|1:7
+chr1	300	flags	A	T,G	50	PASS	F;G;AC=1,1	GT:DP	0|1:5	1|2:7
+chr1	400	duplicate	A	T	50	PASS	AC=1;DP=3;AC=2;F;F	GT:DP	0|1:5	1|1:7
+chr1	500	emptyqual	A	T		PASS	AC=1	GT:DP	0|1:5	1|1:7
+chr1	600	.	A	T	.	.	.	GT:DP	0|1	.
+chr1	700	emptyentry	A	T	50	PASS	AC=1;;F	GT:DP	0|1:	1|1:7
+chr1	800	newformat	A	T	50	PASS	AC=1	DP:GT	5:0|1	7:1|1

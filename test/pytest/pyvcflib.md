@@ -70,6 +70,59 @@ So, if we have input two variants at the same position with the first a DEL and 
 In the 5-7th column the deletion has the same genotype and gets masked.
 
 
+## Reading lines without parsing them
+
+`getNextLine` returns the next record as text, so that it can be parsed
+elsewhere, for example on another thread. Parsing those lines into one
+reused record gives the same records as `getNextVariant`, for every VCF in
+samples/, and in a tabix region, where the first record is read by
+`setRegion` itself:
+
+```python
+>>> import glob
+>>> def open_vcf(fn, region):
+...     vcf = VariantCallFile()
+...     assert vcf.open(fn), fn
+...     if region:
+...         assert vcf.setRegion(region)
+...     return vcf
+>>> def by_variant(fn, region=None):
+...     vcf = open_vcf(fn, region)
+...     rec, out = Variant(vcf), []
+...     while vcf.getNextVariant(rec):
+...         out.append(str(rec))
+...     return out
+>>> def by_line(fn, region=None):
+...     vcf = open_vcf(fn, region)
+...     rec, out = Variant(vcf), []
+...     line = vcf.getNextLine()
+...     while line is not None:
+...         rec.parse(line, vcf.parseSamples)
+...         out.append(str(rec))
+...         line = vcf.getNextLine()
+...     return out
+>>> chr22 = "../samples/1kg-phaseIII-v5a.20130502.genotypes.chr22-16-16.5mb.vcf.gz"
+>>> files = sorted(glob.glob("../samples/*.vcf") + glob.glob("../samples/*.vcf.gz")) + ["data/inputs/variant-parser.vcf"]
+>>> files = [f for f in files if f != chr22]
+>>> read = {f: (by_variant(f), by_line(f)) for f in files}
+>>> [f for f, (variants, lines) in read.items() if variants != lines]
+[]
+>>> [f for f, (variants, lines) in read.items() if not lines and not f.endswith("empty.vcf")]
+[]
+
+The 2,504-sample chr22 file is checked in a tabix region and, for the
+records in that region, against a full read:
+
+>>> region = by_line(chr22, "22:16100000-16200000")
+>>> region == by_variant(chr22, "22:16100000-16200000")
+True
+>>> region == [r for r in by_line(chr22) if 16100000 <= int(r.split("\t")[1]) <= 16200000]
+True
+>>> len(region), region[0].split("\t")[1]
+(937, '16101691')
+
+```
+
 ## Another example
 
 See [realign.py](../tests/realign.py) for examples of using the FFI in the form of a python unit test. We used that to develop the vcfwave module.

@@ -14,6 +14,7 @@
 #include <SmithWatermanGotoh.h>
 #include "ssw_cpp.hpp"
 #include <regex>
+#include <string_view>
 
 #include "join.h"
 
@@ -95,6 +96,24 @@ bool allATGCN(const string& s, bool allowLowerCase){
   Main VCF record parser
 */
 
+namespace {
+
+template <typename Visit>
+void eachField(string_view text, char delimiter, Visit visit) {
+    size_t start = 0;
+    while (start <= text.size()) {
+        const size_t end = min(text.find(delimiter, start), text.size());
+        visit(text.substr(start, end - start));
+        start = end + 1;
+    }
+}
+
+void appendFields(string_view text, char delimiter, vector<string>& fields) {
+    eachField(text, delimiter, [&](string_view field) { fields.emplace_back(field); });
+}
+
+}
+
 void Variant::parse(string& line, bool parseSamples) {
     // clean up potentially variable data structures because the record may get reused(!)
     infoOrderedKeys.clear();
@@ -105,25 +124,25 @@ void Variant::parse(string& line, bool parseSamples) {
     alleles.clear();
 
     // #CHROM  POS     ID      REF     ALT     QUAL    FILTER  INFO    FORMAT [SAMPLE1 .. SAMPLEN]
-    vector<string> fields = split(line, '\t');
+    vector<string_view> fields;
+    fields.reserve(9 + sampleNames.size());
+    eachField(line, '\t', [&](string_view field) { fields.push_back(field); });
     if (fields.size() < 7) {
         cerr << "broken VCF record (less than 7 fields)" << endl
              << "Input line: " << line << endl;
         exit(1);
     }
 
-    sequenceName = fields.at(0);
-    char* end; // dummy variable for strtoll
-    position = strtoll(fields.at(1).c_str(), &end, 10);
-    id = fields.at(2);
-    ref = fields.at(3);
-    alt = split(fields.at(4), ","); // a comma-separated list of alternate alleles
+    sequenceName = fields[0];
+    position = strtoll(string(fields[1]).c_str(), nullptr, 10);
+    id = fields[2];
+    ref = fields[3];
+    appendFields(fields[4], ',', alt);
 
-    // make a list of all (ref + alts) alleles, allele[0] = ref, alleles[1:] = alts
-    // add the ref allele ([0]), resize for the alt alleles, and then add the alt alleles
+    // alleles[0] = ref, alleles[1:] = alts
+    alleles.reserve(alt.size() + 1);
     alleles.push_back(ref);
-    alleles.resize(alt.size()+1);
-    std::copy(alt.begin(), alt.end(), alleles.begin()+1);
+    alleles.insert(alleles.end(), alt.begin(), alt.end());
 
     // set up reverse lookup of allele index
     altAlleleIndexes.clear();
@@ -133,69 +152,63 @@ void Variant::parse(string& line, bool parseSamples) {
         altAlleleIndexes[*a] = n;
     }
 
-    convert(fields.at(5), quality);
-    filter = fields.at(6);
-    // Process the INFO fields
+    quality = 0;
+    convert(string(fields[5]), quality);
+    filter = fields[6];
     if (fields.size() > 7) {
-        vector<string> infofields = split(fields.at(7), ';');
-        for (const auto& field: infofields) {
-            if (field == ".") {
-                continue;
+        eachField(fields[7], ';', [&](string_view field) {
+            if (field != ".") {
+                const size_t equals = field.find('=');
+                const string key(field.substr(0, equals));
+                if (equals == string_view::npos) {
+                    infoFlags[key] = true;
+                    infoOrderedKeys.push_back(key);
+                } else {
+                    appendFields(field.substr(equals + 1), ',', info[key]);
+                    infoOrderedKeys.push_back(key);
+                }
             }
-            vector<string> kv = split(field, '='); // note that field gets split in place
-            const auto& key = kv.at(0);
-            if (kv.size() == 2) {
-                split(kv.at(1), ',', info[key]); // value gets split in place
-                infoOrderedKeys.push_back(key);
-            } else if (kv.size() == 1) {
-                infoFlags[key] = true;
-                infoOrderedKeys.push_back(key);
-            }
-            // malformed fields with double '=' are silently skipped
-        }
+        });
     }
     // check if we have samples specified
     // and that we are supposed to parse them
     if (parseSamples && fields.size() > 8) {
-        format = split(fields.at(8), ':');
+        appendFields(fields[8], ':', format);
         // if the format changed, we have to rebuild the samples
-        if (fields.at(8) != lastFormat) {
+        if (fields[8] != lastFormat) {
             samples.clear();
-            lastFormat = fields.at(8);
+            lastFormat = fields[8];
         }
-        vector<string>::iterator sampleName = sampleNames.begin();
-        vector<string>::iterator sample = fields.begin() + 9;
-        for (; sample != fields.end() && sampleName != sampleNames.end();
-                ++sample, ++sampleName) {
-			string& name = *sampleName;
-
-			vector<string> samplefields = split(*sample, ':');
-        	vector<string>::iterator i = samplefields.begin();
-
-        	for (const auto& f : format) {
-        		if(i != samplefields.end()){
-        			samples[name][f] = split(*i, ',');
-        			++i;
-        		}
-        		else{
-        			std::vector<string> missing;
-        			missing.push_back(".");
-        			samples[name][f] = missing;
-        		}
-        	}
+        const size_t sampleFields = fields.size() - 9;
+        const size_t paired = min(sampleFields, sampleNames.size());
+        for (size_t s = 0; s < paired; ++s) {
+            auto& sample = samples[sampleNames[s]];
+            const string_view text = fields[9 + s];
+            size_t start = 0;
+            for (const auto& f : format) {
+                auto& values = sample[f];
+                values.clear();
+                if (start <= text.size()) {
+                    const size_t end = min(text.find(':', start), text.size());
+                    appendFields(text.substr(start, end - start), ',', values);
+                    start = end + 1;
+                } else {
+                    values.push_back(".");
                 }
+            }
+        }
 
-        if (sampleName != sampleNames.end()) {
+        if (paired < sampleNames.size()) {
             cerr << "error: more sample names in header than sample fields" << endl;
             cerr << "samples: " << join(sampleNames, " ") << endl;
             cerr << "line: " << line << endl;
             exit(1);
         }
-        if (sample != fields.end()) {
+        if (paired < sampleFields) {
             cerr << "error: more sample fields than samples listed in header" << endl;
             cerr << "samples: " << join(sampleNames, " ") << endl;
             cerr << "line: " << line << endl;
-            cerr << *sample << endl;
+            cerr << fields[9 + paired] << endl;
             exit(1);
         }
     } else if (!parseSamples) {
@@ -1089,6 +1102,13 @@ VariantFieldType Variant::infoType(const string& key) {
     /*
       This is the main outputter of VCF records/lines
     */
+    static void writeJoined(ostream& out, const vector<string>& values, char delimiter) {
+        for (size_t i = 0; i < values.size(); ++i) {
+            if (i > 0) out << delimiter;
+            out << values[i];
+        }
+    }
+
     ostream& operator<<(ostream& out, Variant& var) {
         // ensure there are no empty fields
         if (var.sequenceName.empty()) var.sequenceName = ".";
@@ -1134,31 +1154,22 @@ VariantFieldType Variant::infoType(const string& key) {
             std::sort(missing_keys.begin(), missing_keys.end());
 
             ordered_keys.insert(ordered_keys.end(), missing_keys.begin(), missing_keys.end());
-            // output the ordered info fields
-            string s = "";
+            bool written = false;
             for (const auto& name: ordered_keys) {
                 const auto& value = var.info[name];
                 if (!value.empty()) {
-                    s += name + "=" + join(value, ",") + ";" ;
-                } else {
-                    const auto infoflag = var.infoFlags[name];
-                    if (infoflag == true)
-                        s += name + ";";
+                    out << (written ? ";" : "") << name << "=";
+                    writeJoined(out, value, ',');
+                    written = true;
+                } else if (var.infoFlags[name]) {
+                    out << (written ? ";" : "") << name;
+                    written = true;
                 }
             }
-            auto len = s.length();
-            if (len)
-                out << s.substr(0, len-1); // chop s1.substr(0, i-1);
         }
         if (!var.format.empty()) {
             out << "\t";
-            string format = "";
-            for (const auto& f: var.format) {
-                format += f + ":";
-            }
-            auto len = format.length();
-            if (len)
-                out << format.substr(0, len-1); // chop s1.substr(0, i-1);
+            writeJoined(out, var.format, ':');
             for (const auto& s: var.outputSampleNames) {
                 out << "\t";
                 const auto sampleItr = var.samples.find(s);
@@ -1173,7 +1184,7 @@ VariantFieldType Variant::infoType(const string& key) {
                             const auto g = sample.find(*f);
                             out << ((f == var.format.begin()) ? "" : ":");
                             if (g != sample.end() && !g->second.empty()) {
-                                out << join(g->second, ",");
+                                writeJoined(out, g->second, ',');
                             } else {
                                 out << ".";
                             }
@@ -1903,45 +1914,48 @@ bool VariantCallFile::parseHeader(string& hs) {
     return true;
 }
 
+bool VariantCallFile::advanceLine(bool& heldByRegion) {
+    const bool holdsRecord = !line.empty() && line[0] != '#';
+    const bool atFirstRecord = firstRecord && !justSetRegion;
+    heldByRegion = !atFirstRecord && usingTabix && justSetRegion && holdsRecord;
+    // parseHeader stops a plain file at its first line that is not a header,
+    // so that line is a record even when it is blank; parse rejects it.
+    const bool found = atFirstRecord
+        ? holdsRecord || !usingTabix
+        : heldByRegion
+            || (usingTabix ? tabixFile->getNextLine(line) : static_cast<bool>(std::getline(*file, line)));
+    if (found && (atFirstRecord || heldByRegion)) {
+        firstRecord = false;
+    }
+    if (heldByRegion) {
+        justSetRegion = false;
+    }
+    // At the first record, a miss means the file has no records: an indexed
+    // file reads its first record with the header.
+    _done = !found;
+    return found;
+}
+
 bool VariantCallFile::getNextVariant(Variant& var) {
-        if (firstRecord && !justSetRegion) {
-            if (!line.empty() && line.substr(0,1) != "#") {
-                var.parse(line, parseSamples);
-                firstRecord = false;
-                _done = false;
-                return true;
-            } else {
-                return false;
-            }
+    bool heldByRegion = false;
+    const bool found = advanceLine(heldByRegion);
+    if (found) {
+        var.parse(line, parseSamples);
+        if (heldByRegion) {
+            line.clear();
         }
-        if (usingTabix) {
-            if (justSetRegion && !line.empty() && line.substr(0,1) != "#") {
-                if (firstRecord) {
-                    firstRecord = false;
-                }
-                var.parse(line, parseSamples);
-                line.clear();
-                justSetRegion = false;
-                _done = false;
-                return true;
-            } else if (tabixFile->getNextLine(line)) {
-                var.parse(line, parseSamples);
-                _done = false;
-                return true;
-            } else {
-                _done = true;
-                return false;
-            }
-        } else {
-            if (std::getline(*file, line)) {
-                var.parse(line, parseSamples);
-                _done = false;
-                return true;
-            } else {
-                _done = true;
-                return false;
-            }
-        }
+    }
+    return found;
+}
+
+bool VariantCallFile::getNextLine(string& record) {
+    bool heldByRegion = false;
+    const bool found = advanceLine(heldByRegion);
+    if (found) {
+        record.clear();
+        record.swap(line);
+    }
+    return found;
 }
 
 bool VariantCallFile::setRegion(const string& seq, long int start, long int end) {
