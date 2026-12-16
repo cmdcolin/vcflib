@@ -694,7 +694,7 @@ int main(int argc, char** argv) {
     const size_t batch_size = (size_t)nthreads * 8;
 
     // IDs of records on the current contig whose variation is written, either
-    // decomposed or by an ancestor; their nested records (PS = parent ID) are
+    // decomposed or by an ancestor; their nested records (LV>0, PS = parent ID) are
     // dropped. A nested record lies within its parent, so a parent is
     // forgotten once the input has passed its end.
     unordered_map<string, long> covering_snarls;
@@ -718,7 +718,7 @@ int main(int argc, char** argv) {
         for (const size_t i : order) {
             const auto& v = site[i];
             const auto parent = v.info.find("PS");
-            covered[i] = !keepNested && parent != v.info.end() && !parent->second.empty()
+            covered[i] = !keepNested && level(v) > 0 && parent != v.info.end() && !parent->second.empty()
                 && parent->second.front() != "." && covering_snarls.count(parent->second.front());
             if (!keepNested && v.id != ".") {
                 const long end = v.position + (long)v.ref.size() - 1;
