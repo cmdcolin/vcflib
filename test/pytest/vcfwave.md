@@ -262,7 +262,7 @@ every haplotype too:
 >>> roundtrip("../samples/grch38#chr8_36353854-36453166.vcf")
 haplotypes ok: 54468, failing: 0, overlapping across records: 0
 >>> roundtrip("../samples/grch38#chr8_36353854-36453166.vcf", "--keep-nested")
-haplotypes ok: 71111, failing: 0, overlapping across records: 1012
+haplotypes ok: 71111, failing: 0, overlapping across records: 1015
 >>> roundtrip("../samples/vcfwave-edge-cases.vcf")
 haplotypes ok: 38, failing: 0, overlapping across records: 0
 >>> roundtrip("../samples/grch38#chr8_36353854-36453166.vcf", "-C", "100", "-S", "50")
@@ -289,6 +289,20 @@ alignment:
 haplotypes ok: 6, failing: 0, overlapping across records: 0
 >>> sh("cmp <(vcfwave --quiet tmp/vcfwave-long-alt.vcf) <(vcfwave --quiet -C 0 -S 0 tmp/vcfwave-long-alt.vcf) && echo same as exact")
 same as exact
+
+```
+
+Short runs of edits that the chained path leaves are aligned again on
+their own, so its indels come out as exact alignment writes them. On the
+chr8 sample, whose 19.7 kb record takes that path, no indel shares its
+first two or its last base between REF and ALT, or lacks a left anchor
+base, as with `-C 0 -S 0` (multi-allelic SNP records pass through as
+they are):
+
+```
+
+>>> sh("vcfwave --quiet ../samples/grch38#chr8_36353854-36453166.vcf | awk -F'\\t' '!/^#/ && $5 !~ /,/ && length($4) != length($5) && (substr($4,1,1) != substr($5,1,1) || (length($4) > 1 && length($5) > 1 && (substr($4,length($4)) == substr($5,length($5)) || substr($4,1,2) == substr($5,1,2))))' | wc -l")
+0
 
 ```
 

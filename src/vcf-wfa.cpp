@@ -144,6 +144,9 @@ vector<pair<size_t, size_t> > colinearAnchors(const string& ref, const string& a
     return chain;
 }
 
+string trimmedEdits(const string& cigar, const string& ref, const string& alt,
+                    const affine2p_penalties_t& penalties);
+
 string anchoredCigar(const string& ref, const string& alt,
                      const wavefront_aligner_attr_t& attributes, int threads, int allowance) {
     string cigar;
@@ -165,7 +168,8 @@ string anchoredCigar(const string& ref, const string& alt,
         }
     }
     alignStretch(ref.size(), alt.size());
-    return cigar;
+    // A stretch written as one replacement can share bases with the allele at its ends.
+    return trimmedEdits(cigar, ref, alt, attributes.affine2p_penalties);
 }
 
 string limitedCigar(const string& ref, const string& alt,
@@ -319,6 +323,153 @@ long cigarCost(const string& cigar, const affine2p_penalties_t& p) {
     return cost;
 }
 
+// Optimal alignment of two short sequences under gap-affine 2-piece
+// penalties, as a CIGAR of M, X, D and I, costed as cigarCost does.
+string exactShortCigar(const char* ref, size_t n, const char* alt, size_t m,
+                       const affine2p_penalties_t& p) {
+    const long INF = LONG_MAX / 4;
+    const size_t w = m + 1;
+    // States: 0 = last op M/X (or start), 1/2 = deletion piece 1/2, 3/4 = insertion piece 1/2.
+    vector<long> cost[5];
+    for (auto& c : cost) c.assign((n + 1) * w, INF);
+    const long open[5] = {0, (long)p.gap_opening1 + p.gap_extension1, (long)p.gap_opening2 + p.gap_extension2,
+                          (long)p.gap_opening1 + p.gap_extension1, (long)p.gap_opening2 + p.gap_extension2};
+    const long extend[5] = {0, p.gap_extension1, p.gap_extension2, p.gap_extension1, p.gap_extension2};
+    const auto best = [&](size_t i, size_t j) {
+        long b = INF;
+        for (int s = 0; s < 5; ++s) b = min(b, cost[s][i * w + j]);
+        return b;
+    };
+    cost[0][0] = 0;
+    for (size_t i = 0; i <= n; ++i) {
+        for (size_t j = 0; j <= m; ++j) {
+            const size_t at = i * w + j;
+            if (i > 0 && j > 0) {
+                const long b = best(i - 1, j - 1);
+                if (b < INF) cost[0][at] = b + (ref[i - 1] == alt[j - 1] ? p.match : p.mismatch);
+            }
+            for (int s = 1; s <= 4; ++s) {
+                const bool del = s <= 2;
+                if (del ? i == 0 : j == 0) continue;
+                const size_t from = del ? at - w : at - 1;
+                long b = INF;
+                for (int t = 0; t < 5; ++t) {
+                    if (t != s && cost[t][from] < INF) b = min(b, cost[t][from] + open[s]);
+                }
+                if (cost[s][from] < INF) b = min(b, cost[s][from] + extend[s]);
+                cost[s][at] = b;
+            }
+        }
+    }
+    string cigar;
+    size_t i = n;
+    size_t j = m;
+    int state = 0;
+    for (int s = 1; s < 5; ++s) {
+        if (cost[s][n * w + m] < cost[state][n * w + m]) state = s;
+    }
+    while (i > 0 || j > 0) {
+        const size_t at = i * w + j;
+        if (state == 0) {
+            cigar += ref[i - 1] == alt[j - 1] ? 'M' : 'X';
+            const long b = cost[0][at] - (ref[i - 1] == alt[j - 1] ? p.match : p.mismatch);
+            --i;
+            --j;
+            for (int t = 0; t < 5; ++t) {
+                if (cost[t][i * w + j] == b) { state = t; break; }
+            }
+        } else {
+            const bool del = state <= 2;
+            cigar += del ? 'D' : 'I';
+            const size_t from = del ? at - w : at - 1;
+            if (del) --i; else --j;
+            if (cost[state][from] < INF && cost[state][from] + extend[state] == cost[state][at]) {
+                continue;
+            }
+            for (int t = 0; t < 5; ++t) {
+                if (t != state && cost[t][from] < INF && cost[t][from] + open[state] == cost[state][at]) {
+                    state = t;
+                    break;
+                }
+            }
+        }
+    }
+    reverse(cigar.begin(), cigar.end());
+    return cigar;
+}
+
+// A composed alignment can leave short runs of edits that a direct
+// alignment would not: REF AT against allele T as a mismatch and a deletion,
+// REF A against allele AT as D A, I AT, or a deletion and insertion beside
+// a mismatch. Each run of mismatches and gaps that holds a gap is aligned
+// again on its own: exactly when both of its stretches are short, otherwise
+// by matching the bases they share at either end (and an equal-length
+// remainder base by base, where that is cheaper than gaps). The result
+// replaces the run when it costs no more.
+string trimmedEdits(const string& cigar, const string& ref, const string& alt,
+                    const affine2p_penalties_t& penalties) {
+    string trimmed;
+    trimmed.reserve(cigar.size());
+    size_t refpos = 0;
+    size_t altpos = 0;
+    size_t i = 0;
+    while (i < cigar.size()) {
+        if (cigar[i] == 'M') {
+            trimmed += 'M';
+            ++refpos;
+            ++altpos;
+            ++i;
+            continue;
+        }
+        size_t end = i;
+        size_t refLength = 0;
+        size_t altLength = 0;
+        bool hasGap = false;
+        while (end < cigar.size() && cigar[end] != 'M') {
+            if (cigar[end] != 'I') ++refLength;
+            if (cigar[end] != 'D') ++altLength;
+            hasGap = hasGap || cigar[end] != 'X';
+            ++end;
+        }
+        const string run = cigar.substr(i, end - i);
+        if (!hasGap) {
+            trimmed += run;
+        } else {
+            size_t prefix = 0;
+            while (prefix < refLength && prefix < altLength && ref[refpos + prefix] == alt[altpos + prefix]) {
+                ++prefix;
+            }
+            size_t suffix = 0;
+            while (suffix < refLength - prefix && suffix < altLength - prefix
+                   && ref[refpos + refLength - 1 - suffix] == alt[altpos + altLength - 1 - suffix]) {
+                ++suffix;
+            }
+            const size_t midRef = refLength - prefix - suffix;
+            const size_t midAlt = altLength - prefix - suffix;
+            string middle(midRef, 'D');
+            middle.append(midAlt, 'I');
+            if (midRef == midAlt) {
+                string substituted;
+                for (size_t k = 0; k < midRef; ++k) {
+                    substituted += ref[refpos + prefix + k] == alt[altpos + prefix + k] ? 'M' : 'X';
+                }
+                if (cigarCost(substituted, penalties) <= cigarCost(middle, penalties)) {
+                    middle = substituted;
+                }
+            }
+            const size_t exactUpTo = 64;
+            const string candidate = refLength <= exactUpTo && altLength <= exactUpTo
+                ? exactShortCigar(ref.c_str() + refpos, refLength, alt.c_str() + altpos, altLength, penalties)
+                : string(prefix, 'M') + middle + string(suffix, 'M');
+            trimmed += cigarCost(candidate, penalties) <= cigarCost(run, penalties) ? candidate : run;
+        }
+        refpos += refLength;
+        altpos += altLength;
+        i = end;
+    }
+    return trimmed;
+}
+
 // A composed alignment can delete a stretch of REF and insert a similar
 // stretch of the allele a little way off, as if the sequence had moved, when
 // the allele in fact carries it in place. Each span from such a deletion to
@@ -451,9 +602,11 @@ vector<string> chainedCigars(const string& ref, const vector<string>& alts, cons
             const auto hop = boundedAlign(attributes, threads, limit, via.c_str(), via.size(), alt.c_str(), alt.size());
             reportTiming(hop.finished ? "hop" : "hopfail", position, via.size(), alt.size(), start, hop.score);
             if (hop.finished) {
-                cigars[a] = realignedMoves(realignedGapBlocks(composedCigar(cigars[parent], hop.cigar, ref, alt),
-                                                              ref, alt, attributes, threads, options.maxScore, position),
-                                           ref, alt, attributes, threads, position);
+                cigars[a] = trimmedEdits(
+                    realignedMoves(realignedGapBlocks(composedCigar(cigars[parent], hop.cigar, ref, alt),
+                                                      ref, alt, attributes, threads, options.maxScore, position),
+                                   ref, alt, attributes, threads, position),
+                    ref, alt, attributes.affine2p_penalties);
                 done = true;
             }
         }
