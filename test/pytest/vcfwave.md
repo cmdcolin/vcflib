@@ -68,7 +68,7 @@ Current command line options:
 
 ```
 
->>> head("vcfwave -h",63)
+>>> head("vcfwave -h",64)
 >
 usage: vcfwave [options] [file]
 >
@@ -110,9 +110,10 @@ options:
     -S, --max-score N       Stop an alignment to REF once its score is N above the cost of
                             one gap spanning the length difference, then align the allele
                             piecewise between k-mers it shares uniquely with REF. A piece
-                            that still passes the limit becomes one replacement. Output stays
-                            lossless, but is approximate where the limit is hit (default:
-                            20000; 0 means no limit).
+                            that still passes the limit, or whose lengths differ by 50 kb and
+                            by more than the shorter one, becomes one replacement. Output
+                            stays lossless, but is approximate where the limit is hit
+                            (default: 20000; 0 means no limit).
     --keep-nested           Also decompose records nested in another record (LV>0 with a PS
                             parent, as written by vg deconstruct -a). By default they are
                             dropped when their parent is written, decomposed or as is

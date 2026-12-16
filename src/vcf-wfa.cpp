@@ -147,6 +147,19 @@ vector<pair<size_t, size_t> > colinearAnchors(const string& ref, const string& a
 string trimmedEdits(const string& cigar, const string& ref, const string& alt,
                     const affine2p_penalties_t& penalties);
 
+// An alignment of two sequences whose length difference is at least
+// lopsidedDifference and larger than the shorter one is mostly one gap. Its
+// score limit grows with that gap, so the alignment runs for minutes before it
+// fails the limit. Such a pair is aligned piecewise straight away, and a
+// stretch between anchors this lopsided is written as a replacement, the way
+// a stretch that fails the limit is.
+const size_t lopsidedDifference = 50000;
+bool lopsided(size_t first, size_t second) {
+    const size_t shorter = min(first, second);
+    const size_t difference = max(first, second) - shorter;
+    return difference >= lopsidedDifference && difference > shorter;
+}
+
 string anchoredCigar(const string& ref, const string& alt,
                      const wavefront_aligner_attr_t& attributes, int threads, int allowance) {
     string cigar;
@@ -155,6 +168,10 @@ string anchoredCigar(const string& ref, const string& alt,
     const auto alignStretch = [&](size_t refEnd, size_t altEnd) {
         const size_t deleted = refEnd - refpos;
         const size_t inserted = altEnd - altpos;
+        if (lopsided(deleted, inserted)) {
+            cigar += string(deleted, 'D') + string(inserted, 'I');
+            return;
+        }
         const auto stretch = boundedAlign(attributes, threads, scoreLimit(attributes, deleted, inserted, allowance),
                                           ref.c_str() + refpos, deleted, alt.c_str() + altpos, inserted);
         cigar += stretch.finished ? stretch.cigar : string(deleted, 'D') + string(inserted, 'I');
@@ -175,6 +192,9 @@ string anchoredCigar(const string& ref, const string& alt,
 string limitedCigar(const string& ref, const string& alt,
                     const wavefront_aligner_attr_t& attributes, int threads, int allowance,
                     const char* what, long position) {
+    if (allowance > 0 && lopsided(ref.size(), alt.size())) {
+        return anchoredCigar(ref, alt, attributes, threads, allowance);
+    }
     const auto start = std::chrono::steady_clock::now();
     const auto direct = boundedAlign(attributes, threads, scoreLimit(attributes, ref.size(), alt.size(), allowance),
                                      ref.c_str(), ref.size(), alt.c_str(), alt.size());
