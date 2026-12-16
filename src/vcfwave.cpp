@@ -118,10 +118,19 @@ usage: vcfwave [options] [file]
 Realign reference and alternate alleles with WFA, parsing out the
 'primitive' alleles into multiple VCF records. New records have IDs that
 reference the source record ID.  Genotypes/samples are handled
-correctly. Deletions generate haploid/missing genotypes at overlapping
-sites. An allele produced by several ALTs becomes one record, with AT
-kept only when it comes from a single ALT. Indels are left-aligned
-within the source record's REF.
+correctly. A SNP or MNP call is set missing (.) on a haplotype whose own
+deletion from the same source record covers it. An allele produced by
+several ALTs becomes one record, with AT kept only when it comes from a
+single ALT. Indels are left-aligned within the source record's REF.
+
+Alleles of 10 kb or more are aligned approximately by default. In a
+record with such an allele and more than one ALT, an ALT can be aligned
+to a similar ALT and that alignment composed with the other ALT's
+alignment to REF (-C). Any alignment whose score passes the -S limit,
+in practice one of long, divergent alleles, is finished piecewise. The
+output is lossless, but it is not always the cheapest alignment, and it
+depends on the order of the ALTs. For exact alignment use -C 0 -S 0,
+which can take hours on records with many long ALTs.
 
 options:
     -p, --wf-params PARAMS  use the given BiWFA params (default: 0,19,39,3,81,1)
@@ -133,18 +142,20 @@ options:
     -K, --inv-kmer K        Length of k-mer to use for inversion detection sketching (default: 17).
     -I, --inv-min LEN       Minimum allele length to consider for inverted alignment (default: 64).
     -t, --threads N         Decompose up to N records in parallel (default 1); output order
-                            is preserved. Peak memory grows ~0.7GB per concurrent big site.
+                            is preserved. Peak memory grows with N.
     -w, --wfa-threads M     Legacy: M cores inside each WFA alignment, one record at a time
                             (default 1). Mutually exclusive with -t.
     -C, --chain-length LEN  In records with an allele of LEN bp or more, align each ALT to the
                             most similar allele already aligned and carry that alignment over
-                            to REF, instead of aligning every ALT to REF (default: 10000;
+                            to REF, instead of aligning every ALT to REF. Faster, but
+                            approximate and dependent on ALT order (default: 10000;
                             0 turns it off).
     -S, --max-score N       Stop an alignment to REF once its score is N above the cost of
                             one gap spanning the length difference, then align the allele
                             piecewise between k-mers it shares uniquely with REF. A piece
                             that still passes the limit becomes one replacement. Output stays
-                            lossless (default: 20000; 0 means no limit).
+                            lossless, but is approximate where the limit is hit (default:
+                            20000; 0 means no limit).
     --keep-nested           Also decompose records nested in another record (LV>0 with a PS
                             parent, as written by vg deconstruct -a). By default they are
                             dropped when their parent is written, decomposed or as is
@@ -157,6 +168,11 @@ options:
     -d, --debug             Debug mode.
 
 Note the -k,--keep-info switch is no longer in use and ignored.
+
+Environment:
+    VCFWAVE_TIMING          If set, write one tab-separated TIMING line per alignment to
+                            stderr: kind, position, REF length, ALT length, seconds and
+                            score (-1 when the score limit stopped it).
 
 Type: transformation
 )";
