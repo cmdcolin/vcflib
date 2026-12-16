@@ -346,6 +346,23 @@ set(SCRIPTS
 # ---- Get version
 
 file (STRINGS "VERSION" BUILD_NUMBER)
+# Tell a build from a git checkout apart from the release it started from:
+# append +g<commit> (and -dirty), or VCFLIB_VERSION_SUFFIX when it is set.
+set(VCFLIB_VERSION_SUFFIX "" CACHE STRING "Text appended to the version, e.g. -bounded (default: +g<commit> in a git checkout)")
+if (VCFLIB_VERSION_SUFFIX)
+  string(APPEND BUILD_NUMBER "${VCFLIB_VERSION_SUFFIX}")
+else()
+  find_package(Git QUIET)
+  if (GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
+    execute_process(COMMAND "${GIT_EXECUTABLE}" describe --always --dirty --abbrev=9 --exclude "*"
+                    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+                    OUTPUT_VARIABLE GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if (GIT_COMMIT)
+      string(APPEND BUILD_NUMBER "+g${GIT_COMMIT}")
+    endif()
+  endif()
+endif()
+message(STATUS "vcflib version ${BUILD_NUMBER}")
 add_definitions(-DVCFLIB_VERSION="${BUILD_NUMBER}")
 add_definitions(-DVERSION="${BUILD_NUMBER}")
 
