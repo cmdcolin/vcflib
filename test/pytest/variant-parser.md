@@ -113,6 +113,17 @@ exit 0
 
 ```
 
+A bgzipped, indexed file with no records is done after the first read, so
+a tool that loops on `done()`, as vcfaddinfo does, stops instead of
+waiting for a record that never comes:
+
+```python
+>>> sh("timeout 20 vcfaddinfo data/inputs/variant-parser.vcf data/inputs/header-only.vcf.gz | grep -vc '^#'; echo exit ${PIPESTATUS[0]}")
+8
+exit 0
+
+```
+
 ## Source code
 
 [Variant.cpp](../../src/Variant.cpp)

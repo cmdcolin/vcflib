@@ -1930,9 +1930,9 @@ bool VariantCallFile::advanceLine(bool& heldByRegion) {
     if (heldByRegion) {
         justSetRegion = false;
     }
-    if (!atFirstRecord || found) {
-        _done = !found;
-    }
+    // At the first record, a miss means the file has no records: an indexed
+    // file reads its first record with the header.
+    _done = !found;
     return found;
 }
 
