@@ -613,6 +613,9 @@ vector<string> chainedCigars(const string& ref, const vector<string>& alts, cons
         double best = expectedDifference(ref, refSketch);
         long parent = -1;
         for (const size_t other : aligned) {
+            // A lopsided pair has no cheap hop: aligning it end to end is what the
+            // piecewise path in limitedCigar avoids, so such an allele aligns to REF.
+            if (options.maxScore > 0 && lopsided(alts[other].size(), alt.size())) continue;
             const double difference = expectedDifference(alts[other], sketches[other]);
             if (difference < best) {
                 best = difference;
@@ -776,6 +779,19 @@ map<string, pair<vector<VariantAllele>,bool> > WfaVariant::wfa_parsedAlternates(
                                          + " for REF " + reference_M + " and ALT " + alternateQuery_M);
             }
             cigarData = splitUnpackedCigar(cigar);
+            {
+                // Every rewrite of a CIGAR keeps its lengths by construction; check it, so a
+                // slip is an error and not wrong output. The sum does not depend on which of
+                // I and D consumes REF.
+                size_t both = 0, one = 0;
+                for (const auto& op : cigarData) {
+                    if (op.second == 'M' || op.second == 'X' || op.second == '=') both += op.first;
+                    else one += op.first;
+                }
+                if (2 * both + one != reference_M.size() + alternateQuery_M.size()) {
+                    throw std::runtime_error("alignment does not span the alleles at position " + std::to_string(position));
+                }
+            }
 
             if (debug)
                 cerr << "biWF= " << position << ":" << cigar << "/" << joinCigar(cigarData) << ":" << reference_M << "," << alternateQuery_M << endl;
